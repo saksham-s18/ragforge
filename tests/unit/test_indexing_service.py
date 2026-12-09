@@ -2257,7 +2257,14 @@ async def test_fingerprint_disables_skip_for_opaque_custom_components_and_cleans
     )
     assert svc_opaque_counter.compute_indexing_fingerprint() is None
 
-    # 5. Stale alias state key cleaned up safely when resolved path differs in casing/separators
+    # 5. Stale alias state key cleaned up safely for non-canonical path segments (all OSes)
+    #    and differing casing (Windows case-insensitive filesystems).
+    import os
+
+    resolved_str = str(doc_file.resolve())
+    dot_alias = os.path.join(str(doc_file.parent.resolve()), ".", doc_file.name)
+    assert dot_alias != resolved_str
+
     state = InMemoryIndexStateStore()
     store = InMemoryVectorStore(dimension=8)
     svc_norm = IndexingService(
@@ -2265,24 +2272,44 @@ async def test_fingerprint_disables_skip_for_opaque_custom_components_and_cleans
         vector_store=store,
         state_store=state,
     )
-    resolved_str = str(doc_file.resolve())
-    alias_key = (
-        resolved_str.lower() if resolved_str != resolved_str.lower() else resolved_str.upper()
-    )
-    if alias_key != resolved_str:
-        await state.set(
-            DocumentIndexRecord(
-                file_path=alias_key,
-                document_id=generate_document_id_for_source(doc_file),
-                content_hash="old_hash",
-                chunk_count=1,
-                identity_version=DOCUMENT_IDENTITY_VERSION,
-            )
+    await state.set(
+        DocumentIndexRecord(
+            file_path=dot_alias,
+            document_id=generate_document_id_for_source(doc_file),
+            content_hash="old_hash",
+            chunk_count=1,
+            identity_version=DOCUMENT_IDENTITY_VERSION,
         )
-        res_alias = await svc_norm.index_path(doc_file)
-        assert res_alias.updated_documents == 1
-        assert await state.get(resolved_str) is not None
-        assert await state.get(alias_key) is None
+    )
+    res_alias = await svc_norm.index_path(doc_file)
+    assert res_alias.updated_documents == 1
+    assert await state.get(resolved_str) is not None
+    assert await state.get(dot_alias) is None
+
+    if os.name == "nt":
+        case_alias = (
+            resolved_str.lower() if resolved_str != resolved_str.lower() else resolved_str.upper()
+        )
+        if case_alias != resolved_str:
+            case_state = InMemoryIndexStateStore()
+            svc_case = IndexingService(
+                embedding_provider=DeterministicEmbeddingProvider(dimension=8),
+                vector_store=InMemoryVectorStore(dimension=8),
+                state_store=case_state,
+            )
+            await case_state.set(
+                DocumentIndexRecord(
+                    file_path=case_alias,
+                    document_id=generate_document_id_for_source(doc_file),
+                    content_hash="old_hash",
+                    chunk_count=1,
+                    identity_version=DOCUMENT_IDENTITY_VERSION,
+                )
+            )
+            res_case = await svc_case.index_path(doc_file)
+            assert res_case.updated_documents == 1
+            assert await case_state.get(resolved_str) is not None
+            assert await case_state.get(case_alias) is None
 
 
 # ---------------------------------------------------------------------------
