@@ -1,11 +1,15 @@
 """Unit tests for Okapi BM25 lexical search index adapter."""
 
+import json
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
 
 from ragforge.adapters.lexical import BM25LexicalIndex, tokenize
+from ragforge.adapters.lexical.bm25 import LEXICAL_INDEX_SCHEMA_VERSION
+from ragforge.domain.exceptions import CorruptPersistenceError, PersistenceError
 from ragforge.domain.models import Chunk, ChunkMetadata
 
 
@@ -502,23 +506,41 @@ class TestBM25LexicalIndex:
 
     @pytest.mark.asyncio
     async def test_file_persistence_corrupted_file_recovery(self, tmp_path: Path) -> None:
-        """Verify corrupted JSON file does not crash initialization and initializes empty state."""
+        """Verify corrupted JSON fails loudly with CorruptPersistenceError and keeps raw bytes."""
         index_file = tmp_path / "corrupted.json"
-        index_file.write_text("{invalid json content!@#$", encoding="utf-8")
+        raw = "{invalid json content!@#$"
+        index_file.write_text(raw, encoding="utf-8")
 
-        index = BM25LexicalIndex(index_file=index_file)
-        assert index.count() == 0
-        assert await index.search("anything") == []
+        with pytest.raises(CorruptPersistenceError):
+            BM25LexicalIndex(index_file=index_file)
+
+        assert index_file.read_text(encoding="utf-8") == raw
 
     @pytest.mark.asyncio
     async def test_file_persistence_structurally_invalid_json(self, tmp_path: Path) -> None:
-        """Verify non-dict JSON or invalid schema does not crash and yields empty index."""
+        """Verify invalid top-level or chunk schema raises CorruptPersistenceError."""
         index_file = tmp_path / "not_dict.json"
-        index_file.write_text('["item1", "item2"]', encoding="utf-8")
+        raw_list = '["item1", "item2"]'
+        index_file.write_text(raw_list, encoding="utf-8")
 
-        index = BM25LexicalIndex(index_file=index_file)
-        assert index.count() == 0
-        assert await index.has_document(uuid4()) is False
+        with pytest.raises(CorruptPersistenceError):
+            BM25LexicalIndex(index_file=index_file)
+        assert index_file.read_text(encoding="utf-8") == raw_list
+
+        bad_chunk_file = tmp_path / "bad_chunk.json"
+        raw_bad_chunk = json.dumps(
+            {
+                "version": 2,
+                "k1": 1.5,
+                "b": 0.75,
+                "chunks": [{"id": "not-a-uuid", "content": "broken"}],
+            }
+        )
+        bad_chunk_file.write_text(raw_bad_chunk, encoding="utf-8")
+
+        with pytest.raises(PersistenceError):
+            BM25LexicalIndex(index_file=bad_chunk_file)
+        assert bad_chunk_file.read_text(encoding="utf-8") == raw_bad_chunk
 
     @pytest.mark.asyncio
     async def test_file_persistence_deleted_file_resets_in_memory_state(
@@ -536,6 +558,259 @@ class TestBM25LexicalIndex:
         assert not index_file.exists()
         assert index.count() == 0
         assert await index.has_document(chunk.document_id) is False
+
+    @pytest.mark.asyncio
+    async def test_compact_v2_schema_excludes_vectors_and_preserves_provenance(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify v2 persistence omits dense_vector/sparse_vector while keeping full metadata."""
+        index_file = tmp_path / "compact_v2.json"
+        index = BM25LexicalIndex(index_file=index_file)
+
+        doc_id = uuid4()
+        chunk = Chunk(
+            id=uuid4(),
+            document_id=doc_id,
+            chunk_index=3,
+            content="Compact BM25 lexical persistence test content.",
+            token_count=7,
+            content_hash="hash_compact_v2",
+            metadata=ChunkMetadata(
+                page_number=2,
+                section_header="Persistence",
+                start_char_idx=100,
+                end_char_idx=146,
+                extra={"file_path": "/docs/spec.md", "document_title": "Spec"},
+            ),
+            dense_vector=[0.123456] * 384,
+            sparse_vector={10: 0.5, 42: 1.2},
+        )
+
+        await index.index_chunks([chunk])
+        # Caller's Chunk object must not be mutated
+        assert chunk.dense_vector is not None
+        assert chunk.sparse_vector is not None
+
+        raw = json.loads(index_file.read_text(encoding="utf-8"))
+        assert raw["version"] == LEXICAL_INDEX_SCHEMA_VERSION == 2
+        assert len(raw["chunks"]) == 1
+        persisted_chunk = raw["chunks"][0]
+        assert "dense_vector" not in persisted_chunk
+        assert "sparse_vector" not in persisted_chunk
+        assert persisted_chunk["id"] == str(chunk.id)
+        assert persisted_chunk["document_id"] == str(doc_id)
+        assert persisted_chunk["chunk_index"] == 3
+        assert persisted_chunk["metadata"]["page_number"] == 2
+        assert persisted_chunk["metadata"]["section_header"] == "Persistence"
+        assert persisted_chunk["metadata"]["extra"]["file_path"] == "/docs/spec.md"
+
+        # Round-trip reconstruction and retrieval equivalence
+        reloaded = BM25LexicalIndex(index_file=index_file)
+        assert reloaded.count() == 1
+        loaded_chunk = await reloaded.get(chunk.id)
+        assert loaded_chunk is not None
+        assert loaded_chunk.dense_vector is None
+        assert loaded_chunk.sparse_vector is None
+        assert loaded_chunk.metadata == chunk.metadata
+
+        res_orig = await index.search("compact lexical persistence", top_k=5)
+        res_reloaded = await reloaded.search("compact lexical persistence", top_k=5)
+        assert len(res_reloaded) == len(res_orig) == 1
+        assert res_reloaded[0].chunk.id == res_orig[0].chunk.id
+        assert res_reloaded[0].score == pytest.approx(res_orig[0].score)
+
+    @pytest.mark.asyncio
+    async def test_loads_legacy_v1_with_dense_vectors_and_migrates_to_v2(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify legacy v1 files with dense vectors load safely and migrate cleanly to v2."""
+        index_file = tmp_path / "legacy_v1.json"
+        doc_id = uuid4()
+        chunk_id = uuid4()
+        legacy_payload = {
+            "version": 1,
+            "k1": 1.5,
+            "b": 0.75,
+            "chunks": [
+                {
+                    "id": str(chunk_id),
+                    "document_id": str(doc_id),
+                    "chunk_index": 0,
+                    "content": "Legacy v1 hybrid lexical chunk with embedded vector bloat.",
+                    "token_count": 9,
+                    "content_hash": "legacy_hash",
+                    "metadata": {
+                        "page_number": None,
+                        "section_header": "Legacy",
+                        "start_char_idx": 0,
+                        "end_char_idx": 58,
+                        "extra": {"file_path": "/docs/legacy.md"},
+                    },
+                    "dense_vector": [0.25] * 384,
+                    "sparse_vector": None,
+                }
+            ],
+        }
+        index_file.write_text(json.dumps(legacy_payload, indent=2), encoding="utf-8")
+
+        index = BM25LexicalIndex(index_file=index_file)
+        assert index.count() == 1
+        loaded = await index.get(chunk_id)
+        assert loaded is not None
+        assert loaded.dense_vector is None
+        assert loaded.metadata.section_header == "Legacy"
+
+        results = await index.search("legacy vector bloat", top_k=5)
+        assert len(results) == 1
+        assert results[0].chunk.id == chunk_id
+
+        # Explicit migration rewrites disk file to compact v2
+        migrated = await index.migrate()
+        assert migrated is True
+        migrated_again = await index.migrate()
+        assert migrated_again is False
+
+        migrated_json = json.loads(index_file.read_text(encoding="utf-8"))
+        assert migrated_json["version"] == 2
+        assert "dense_vector" not in migrated_json["chunks"][0]
+        assert "sparse_vector" not in migrated_json["chunks"][0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_version", [0, 3, 99, "2", True])
+    async def test_unsupported_schema_version_raises_deterministically(
+        self, tmp_path: Path, bad_version: object
+    ) -> None:
+        """Verify unsupported schema versions fail deterministically without silent wiping."""
+        index_file = tmp_path / "future_version.json"
+        raw_content = json.dumps({"version": bad_version, "k1": 1.5, "b": 0.75, "chunks": []})
+        index_file.write_text(raw_content, encoding="utf-8")
+
+        with pytest.raises(ValueError, match="Unsupported lexical index schema version"):
+            BM25LexicalIndex(index_file=index_file)
+
+        # File on disk must remain untouched
+        assert index_file.read_text(encoding="utf-8") == raw_content
+
+    @pytest.mark.asyncio
+    async def test_failed_atomic_write_preserves_previous_valid_index(self, tmp_path: Path) -> None:
+        """Verify write failure leaves previous disk file and in-memory index intact."""
+        index_file = tmp_path / "atomic_guard.json"
+        index = BM25LexicalIndex(index_file=index_file)
+
+        c1 = _create_chunk("Original valid indexed chunk alpha.")
+        await index.index_chunks([c1])
+        original_disk = index_file.read_text(encoding="utf-8")
+
+        c2 = _create_chunk("Second chunk beta that fails during atomic replace.")
+        with patch(
+            "ragforge.adapters.lexical.bm25.os.replace",
+            side_effect=OSError("Simulated disk full during replace"),
+        ):
+            with pytest.raises(OSError, match="Simulated disk full"):
+                await index.index_chunks([c2])
+
+        # Disk file must still contain the previous valid v2 snapshot
+        assert index_file.read_text(encoding="utf-8") == original_disk
+        # In-memory index must also be rolled back consistently
+        assert index.count() == 1
+        assert await index.get(c1.id) is not None
+        assert await index.get(c2.id) is None
+        assert await index.search("beta") == []
+
+    @pytest.mark.asyncio
+    async def test_empty_index_and_clear_persistence(self, tmp_path: Path) -> None:
+        """Verify empty file handling and clearing persists valid empty v2 state."""
+        index_file = tmp_path / "empty_state.json"
+        index_file.write_text("   \n ", encoding="utf-8")
+
+        index = BM25LexicalIndex(index_file=index_file)
+        assert index.count() == 0
+        assert await index.search("anything") == []
+
+        await index.index_chunks([_create_chunk("Temporary chunk")])
+        assert index.count() == 1
+        await index.clear()
+        assert index.count() == 0
+
+        persisted = json.loads(index_file.read_text(encoding="utf-8"))
+        assert persisted["version"] == 2
+        assert persisted["chunks"] == []
+
+    @pytest.mark.asyncio
+    async def test_migrate_empty_corrupt_and_failed_write_preserves_original_bytes(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify migrate rejects corrupt files, leaves empty files, and preserves bytes."""
+        # 1. Empty file: migrate() returns False and preserves exact file bytes
+        empty_file = tmp_path / "empty_migrate.json"
+        empty_raw = "   \n "
+        empty_file.write_text(empty_raw, encoding="utf-8")
+        empty_idx = BM25LexicalIndex(index_file=empty_file)
+        assert await empty_idx.migrate() is False
+        assert empty_file.read_text(encoding="utf-8") == empty_raw
+
+        # 2. Corrupt file mutated after initial load: migrate() raises and preserves raw bytes
+        corrupt_file = tmp_path / "corrupt_migrate.json"
+        corrupt_idx = BM25LexicalIndex(index_file=corrupt_file)
+        corrupt_raw = "{broken-after-init"
+        corrupt_file.write_text(corrupt_raw, encoding="utf-8")
+        with pytest.raises(CorruptPersistenceError):
+            await corrupt_idx.migrate()
+        assert corrupt_file.read_text(encoding="utf-8") == corrupt_raw
+
+        # 3. Failed disk write during valid v1 migration preserves original v1 bytes
+        v1_file = tmp_path / "v1_fail_write.json"
+        v1_raw = json.dumps(
+            {
+                "version": 1,
+                "k1": 1.5,
+                "b": 0.75,
+                "chunks": [
+                    {
+                        "id": str(uuid4()),
+                        "document_id": str(uuid4()),
+                        "chunk_index": 0,
+                        "content": "Valid v1 migration rollback check.",
+                        "token_count": 5,
+                        "content_hash": "v1_hash",
+                        "metadata": {"extra": {}},
+                        "dense_vector": [0.5] * 16,
+                    }
+                ],
+            }
+        )
+        v1_file.write_text(v1_raw, encoding="utf-8")
+        v1_idx = BM25LexicalIndex(index_file=v1_file)
+        with patch(
+            "ragforge.adapters.lexical.bm25.os.replace",
+            side_effect=OSError("Write aborted during v1 migration"),
+        ):
+            with pytest.raises(OSError, match="Write aborted"):
+                await v1_idx.migrate()
+        assert v1_file.read_text(encoding="utf-8") == v1_raw
+
+    @pytest.mark.asyncio
+    async def test_deterministic_serialization_across_insertion_orders(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify identical chunks indexed in different orders yield byte-identical JSON."""
+        id_a = UUID("00000000-0000-0000-0000-000000000001")
+        id_b = UUID("00000000-0000-0000-0000-000000000002")
+        doc_id = UUID("11111111-1111-1111-1111-111111111111")
+
+        c_a = _create_chunk("Alpha chunk text.", doc_id=doc_id, chunk_id=id_a)
+        c_b = _create_chunk("Beta chunk text.", doc_id=doc_id, chunk_id=id_b)
+
+        file_1 = tmp_path / "order_1.json"
+        file_2 = tmp_path / "order_2.json"
+
+        idx_1 = BM25LexicalIndex(index_file=file_1)
+        idx_2 = BM25LexicalIndex(index_file=file_2)
+
+        await idx_1.index_chunks([c_a, c_b])
+        await idx_2.index_chunks([c_b, c_a])
+
+        assert file_1.read_text(encoding="utf-8") == file_2.read_text(encoding="utf-8")
 
 
 def test_tokenize_helper() -> None:

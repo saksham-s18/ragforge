@@ -11,11 +11,20 @@ from ragforge.core.config import Settings
 from ragforge.domain.enums import SearchStrategy
 from ragforge.domain.exceptions import (
     AllLLMProvidersFailedError,
+    ConfigurationError,
+    CorruptPersistenceError,
+    EmbeddingError,
+    EmbeddingModelNotFoundError,
     LLMAuthenticationError,
     LLMConfigurationError,
     LLMError,
     LLMInvalidRequestError,
     LLMRateLimitError,
+    RAGGenerationError,
+    RerankingError,
+    VectorDimensionMismatchError,
+    VectorStoreConnectionError,
+    VectorStoreError,
 )
 from ragforge.domain.models import RAGResponse, SourceReference
 from ragforge.services.rag import RAGGenerationService
@@ -542,3 +551,170 @@ async def test_query_endpoint_invalid_search_strategy(test_app: tuple) -> None:
 
     assert response.status_code == 422
     mock_rag.generate_answer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_query_endpoint_explicit_override_with_hybrid_default_configured() -> None:
+    """Verify request-level dense override works when default_search_strategy is hybrid."""
+    mock_rag = AsyncMock(spec=RAGGenerationService)
+    mock_rag.generate_answer.return_value = RAGResponse(
+        question="What is RAGForge?",
+        answer="RAGForge answer.",
+        sources=[],
+        provider="groq",
+        model="llama-3.3-70b-versatile",
+    )
+    settings = Settings(
+        env="test",
+        debug=True,
+        hybrid_enabled=True,
+        default_search_strategy=SearchStrategy.HYBRID,
+        _env_file=None,
+    )
+    app = create_app(settings=settings)
+    app.dependency_overrides[get_rag_service] = lambda: mock_rag
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp_omitted = await client.post("/api/v1/query", json={"question": "What is RAGForge?"})
+        resp_dense = await client.post(
+            "/api/v1/query",
+            json={"question": "What is RAGForge?", "search_strategy": "dense"},
+        )
+
+    assert resp_omitted.status_code == 200
+    assert resp_dense.status_code == 200
+    assert mock_rag.generate_answer.await_args_list[0].kwargs["search_strategy"] is None
+    assert (
+        mock_rag.generate_answer.await_args_list[1].kwargs["search_strategy"]
+        == SearchStrategy.DENSE
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "expected_status", "expected_substr"),
+    [
+        (
+            VectorDimensionMismatchError("secret internal path /var/data dim 384 != 64"),
+            500,
+            "dimension",
+        ),
+        (
+            VectorStoreConnectionError("Connection refused to http://internal:6333"),
+            503,
+            "unavailable",
+        ),
+        (
+            VectorStoreError("Qdrant payload parse failure"),
+            502,
+            "vector store",
+        ),
+        (
+            EmbeddingModelNotFoundError("Model missing in /secret/cache"),
+            500,
+            "embedding model",
+        ),
+        (
+            EmbeddingError("ONNX runtime crash"),
+            500,
+            "embedding",
+        ),
+        (
+            RerankingError("Rerank internal failure"),
+            500,
+            "reranking",
+        ),
+        (
+            RAGGenerationError("Synthesis pipeline failure"),
+            500,
+            "synthesize",
+        ),
+        (
+            CorruptPersistenceError("Corrupt index JSON at C:/secret/lexical_index.json"),
+            500,
+            "persistence",
+        ),
+        (
+            ConfigurationError("Internal secret provider setting invalid"),
+            500,
+            "configuration",
+        ),
+    ],
+)
+async def test_query_endpoint_maps_domain_errors_without_leaking_internals(
+    test_app: tuple,
+    exc: Exception,
+    expected_status: int,
+    expected_substr: str,
+) -> None:
+    """Verify domain errors map to proper HTTP codes and never leak internal details."""
+    app, mock_rag = test_app
+    mock_rag.generate_answer.side_effect = exc
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/api/v1/query", json={"question": "What is RAGForge?"})
+
+    assert response.status_code == expected_status
+    detail = response.json()["detail"]
+    assert expected_substr in detail.lower()
+    assert str(exc) not in detail
+
+
+@pytest.mark.asyncio
+async def test_query_endpoint_handles_dependency_time_domain_errors() -> None:
+    """Verify domain errors raised during FastAPI dependency resolution return clean JSON."""
+    settings = Settings(
+        env="production",
+        debug=False,
+        llm_provider="groq",
+        groq_api_key=None,
+        _env_file=None,
+    )
+    app = create_app(settings=settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/api/v1/query", json={"question": "What is RAGForge?"})
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "LLM provider configuration error."
+
+
+@pytest.mark.asyncio
+async def test_query_endpoint_sanitizes_dependency_time_config_and_value_errors() -> None:
+    """Verify DI-time ConfigurationError and raw ValueError return sanitized 500 JSON."""
+    # 1. Invalid reranker_provider in Settings (ConfigurationError subclassing RAGForgeError)
+    bad_rerank_settings = Settings(
+        env="production",
+        debug=False,
+        groq_api_key="gsk_test_mock_key_12345",
+        reranking_enabled=True,
+        reranker_provider="secret_unlisted_reranker",
+        _env_file=None,
+    )
+    app_rerank = create_app(settings=bad_rerank_settings)
+    transport = ASGITransport(app=app_rerank)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/v1/query", json={"question": "What is RAGForge?"})
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Application configuration error."
+    assert "secret_unlisted_reranker" not in resp.json()["detail"]
+
+    # 2. Raw ValueError escaping dependency injection is sanitized at app boundary
+    app_di_val_err = create_app(
+        settings=Settings(groq_api_key="gsk_test_mock_key_12345", _env_file=None)
+    )
+
+    def broken_dependency() -> None:
+        raise ValueError("Internal secret DB path /var/private/tokens.db failed")
+
+    app_di_val_err.dependency_overrides[get_rag_service] = broken_dependency
+    async with AsyncClient(
+        transport=ASGITransport(app=app_di_val_err), base_url="http://test"
+    ) as c:
+        resp_val = await c.post("/api/v1/query", json={"question": "What is RAGForge?"})
+    assert resp_val.status_code == 500
+    assert resp_val.json()["detail"] == "Invalid server configuration or request parameter."
+    assert "/var/private" not in resp_val.json()["detail"]

@@ -208,6 +208,11 @@ Configure RAGForge via `.env` or system environment variables:
 | `RAGFORGE_LLM_TIMEOUT` | `30.0` | Request timeout in seconds for upstream LLM calls |
 | `RAGFORGE_QDRANT_URL` | `http://localhost:6333` | Endpoint for Qdrant vector database |
 | `RAGFORGE_QDRANT_COLLECTION` | `ragforge_chunks` | Collection name for chunk vector index |
+| `RAGFORGE_QDRANT_VECTOR_DIMENSION` | `64` (`.env.example`: `384`) | Vector dimension (must match effective embedding provider; auto-resolved for `fastembed` if unset) |
+| `RAGFORGE_EMBEDDING_PROVIDER` | `deterministic` (`.env.example`: `fastembed`) | Dense embedding provider (`deterministic` or `fastembed`) |
+| `RAGFORGE_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Model identifier when `RAGFORGE_EMBEDDING_PROVIDER=fastembed` |
+| `RAGFORGE_HYBRID_ENABLED` | `false` | Enable persistent BM25 lexical index + RRF score fusion |
+| `RAGFORGE_DEFAULT_SEARCH_STRATEGY` | `dense` | Default retrieval strategy (`dense`, `sparse`, or `hybrid`; `sparse` and `hybrid` require `RAGFORGE_HYBRID_ENABLED=true`) |
 | `RAGFORGE_RERANKING_ENABLED` | `false` | Whether second-stage reranking is enabled |
 | `RAGFORGE_RERANKER_PROVIDER` | `deterministic` | Reranker provider identifier (`deterministic`) |
 | `RAGFORGE_RERANK_CANDIDATE_K` | `20` | Candidate chunk retrieval depth before reranking |
@@ -244,6 +249,8 @@ Configure RAGForge via `.env` or system environment variables:
 4. Index documents into Qdrant:
    ```bash
    uv run python -m ragforge.cli index path/to/docs/
+   # Opt-in removal of state/index entries for files deleted from a directory:
+   uv run python -m ragforge.cli index path/to/docs/ --prune
    ```
 
 5. Launch the FastAPI server:
@@ -316,6 +323,36 @@ uv run mypy
 
 ## Security Guidance
 
-- **No Hardcoded Secrets**: Real API keys are never embedded in code, committed to Git, or included in default settings.
-- **Log & Error Sanitization**: LLM adapters sanitize all error messages and representations. API keys are masked before logging or surfacing in exception details.
+- **No Hardcoded Secrets**: Real API keys are never embedded in code, committed to Git, or included in default settings. Secret fields (`GROQ_API_KEY`, `OPENAI_API_KEY`, `RAGFORGE_QDRANT_API_KEY`, `RAGFORGE_DATABASE_URL`) are modeled with Pydantic `SecretStr` and unwrapped only at external client constructors.
+- **Log & Error Sanitization**: LLM adapters and API domain error handlers sanitize all error messages and representations. Structured JSON logging captures tracebacks safely without leaking secrets.
 - **Evidence Isolation**: The grounded prompt builder enforces that retrieved document contents are treated strictly as reference data, preventing prompt injection attacks from overriding system guidelines.
+
+---
+
+## Core Reliability & Data Integrity (Stage 1)
+
+1. **Embedding Dimension Resolution (`resolve_vector_dimension`)**:
+   - Every `BaseEmbeddingProvider` exposes `.dimension`, allowing startup and CLI runs to validate vector dimensions deterministically.
+   - If `RAGFORGE_QDRANT_VECTOR_DIMENSION` is unset and `fastembed` is selected, the actual model dimension (e.g. `384` for `BAAI/bge-small-en-v1.5`) is resolved automatically. Any explicit dimension mismatch (including via CLI `--provider`) raises `VectorDimensionMismatchError` immediately.
+
+2. **API / CLI Consistency & Domain Error Handling**:
+   - Domain exceptions (`RAGForgeError` subclasses) are mapped canonically in `ragforge.api.errors.map_domain_exception` and registered globally on FastAPI, ensuring dependency-time and route-time errors return sanitized JSON responses (e.g., `404`, `422`, `500`, `502`, `503`).
+   - API (`get_indexing_service`) and CLI both wire `JsonFileIndexStateStore` (`state_file`), `BM25LexicalIndex`, `batch_size`, and `collection_name` consistently. CLI indexing exits non-zero on partial/total failures without mutating cached `Settings`.
+
+3. **Compact BM25 Persistence (`version: 2`)**:
+   - `BM25LexicalIndex` persists schema `version: 2`, stripping `dense_vector` and `sparse_vector` payloads and serializing chunks deterministically sorted by chunk UUID for substantially smaller files (~91% size reduction measured on 50 chunks x 384-d vectors).
+   - Legacy `version: 1` files remain readable and can be migrated explicitly via `await lexical_index.migrate()` or on subsequent mutations. Corrupt or unsupported persistence files (in both `BM25LexicalIndex` and `JsonFileIndexStateStore`) raise `CorruptPersistenceError` and preserve original bytes on disk, and failed atomic writes preserve prior valid disk state.
+
+4. **Source-Based Document Identity (`identity_version = 2`) & Safe Legacy Migration**:
+   - Local file loaders assign deterministic UUIDv5 document IDs derived from canonicalized source paths (`canonicalize_source_path`, normalized separators and platform case sensitivity), preventing identical-content files at different paths from overwriting or deleting each other.
+   - Legacy `identity_version = 1` content-hash records migrate on the next index pass without requiring `--force`. Whenever a legacy `document_id` is still shared by another unmigrated source or carries ambiguous foreign provenance, existing chunks are preserved safely and surfaced via warnings.
+
+5. **Indexing Fingerprints, Single-Read Loading, & Opt-In Pruning**:
+   - `IndexingService` reads each file once per pass through the loader so hashing and chunking operate on an identical snapshot.
+   - Incremental skip checks verify `identity_version == 2`, `content_hash`, lexical presence, and an indexing fingerprint covering embedding provider/model/dimension, chunker/loader identity & parameters, and target `collection_name` (automatically disabling incremental skip for custom/opaque or non-JSON-native components lacking stable `fingerprint_payload()` metadata).
+   - Directory discovery traverses internal directory and file symlinks within the target root safely using canonical path checks and inode cycle detection while skipping external and broken symlinks; top-level and traversal permission errors fail cleanly as `IngestionError`. Missing source files are pruned only when `prune_missing=True` / `--prune` is explicitly passed after a successful indexing pass (`result.is_success`), and permission errors abort pruning without data loss.
+
+6. **Known Limitations**:
+   - Multi-process concurrency: local file-backed adapters (`JsonFileIndexStateStore` and `BM25LexicalIndex`) are designed for single-writer workflows and do not use distributed locking across concurrent writer processes.
+   - Cross-store atomicity: Qdrant vector upserts, BM25 lexical persistence, and JSON state writes run across separate storage backends using new-state-before-delete ordering, collection-scoped sidecar `.journal.json` replay for interrupted post-commit cleanup, and best-effort compensating rollback rather than distributed two-phase commit.
+   - Live Qdrant integration tests require a reachable Qdrant instance and are skipped cleanly when offline or unconfigured.

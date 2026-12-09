@@ -5,17 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, model_validator
 
 from ragforge.api.dependencies import get_rag_service
+from ragforge.api.errors import map_domain_exception
 from ragforge.core.config import Settings, get_settings
 from ragforge.domain.enums import SearchStrategy
-from ragforge.domain.exceptions import (
-    AllLLMProvidersFailedError,
-    LLMAuthenticationError,
-    LLMConfigurationError,
-    LLMError,
-    LLMInvalidRequestError,
-    LLMRateLimitError,
-    LLMTransientError,
-)
+from ragforge.domain.exceptions import RAGForgeError
 from ragforge.domain.models import SourceReference
 from ragforge.services.rag import RAGGenerationService
 
@@ -124,49 +117,26 @@ async def query_documents(
             provider=rag_response.provider,
             model=rag_response.model,
         )
+    except RAGForgeError as exc:
+        status_code, detail = map_domain_exception(exc)
+        logger.error(
+            "RAG query failed (%s, status=%d): %s",
+            type(exc).__name__,
+            status_code,
+            exc,
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail=detail,
+        ) from exc
     except ValueError as exc:
+        logger.warning("Invalid query request parameter: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
-    except LLMConfigurationError as exc:
-        logger.error("LLM configuration error during query: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="LLM provider configuration error.",
-        ) from exc
-    except LLMAuthenticationError as exc:
-        logger.error("LLM authentication failure: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Authentication failed with configured LLM provider.",
-        ) from exc
-    except AllLLMProvidersFailedError as exc:
-        logger.error("All LLM providers failed: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="All configured LLM providers are currently unavailable.",
-        ) from exc
-    except (LLMRateLimitError, LLMTransientError) as exc:
-        logger.error("Transient error during LLM generation: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="LLM provider is currently unavailable or rate-limited.",
-        ) from exc
-    except LLMInvalidRequestError as exc:
-        logger.error("Invalid request rejected by LLM: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Generation request was rejected by the LLM provider.",
-        ) from exc
-    except LLMError as exc:
-        logger.error("Unclassified LLM error: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Failed to generate answer from upstream LLM provider.",
-        ) from exc
     except Exception as exc:
-        logger.error("Unexpected error during RAG query: %s", exc)
+        logger.exception("Unexpected error during RAG query: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Internal server error during RAG processing.",

@@ -1,9 +1,11 @@
 import math
+from collections.abc import Sequence
 
 import pytest
 
 from ragforge.adapters.embeddings import DeterministicEmbeddingProvider
 from ragforge.core.similarity import cosine_similarity
+from ragforge.ports.embeddings import BaseEmbeddingProvider
 
 
 @pytest.mark.asyncio
@@ -113,3 +115,21 @@ async def test_embedding_query_matches_batch_element() -> None:
     texts_vec = (await provider.embed_texts([text]))[0]
 
     assert query_vec == texts_vec
+
+
+def test_embedding_provider_dimension_contract() -> None:
+    """Verify BaseEmbeddingProvider enforces the dimension property contract."""
+
+    class MissingDimensionProvider(BaseEmbeddingProvider):
+        async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+            return []
+
+        async def embed_query(self, query: str) -> list[float]:
+            return []
+
+    with pytest.raises(TypeError, match="dimension"):
+        MissingDimensionProvider()  # type: ignore[abstract]
+
+    det_provider = DeterministicEmbeddingProvider(dimension=48)
+    assert isinstance(det_provider, BaseEmbeddingProvider)
+    assert det_provider.dimension == 48

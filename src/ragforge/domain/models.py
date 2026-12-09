@@ -86,6 +86,9 @@ class DocumentIndexRecord(BaseModel):
     document_id: UUID
     content_hash: str
     chunk_count: int = 0
+    identity_version: int = 1
+    indexing_fingerprint: str | None = None
+    collection_name: str | None = None
     indexed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -109,11 +112,14 @@ class IndexingResult(BaseModel):
     updated_documents: int = 0
     skipped_documents: int = 0
     failed_documents: int = 0
+    pruned_documents: int = 0
     chunks_created: int = 0
     vectors_upserted: int = 0
     duration_seconds: float = 0.0
     documents: list[DocumentIndexingResult] = Field(default_factory=list)
+    stale_documents: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
     @property
     def total_processed(self) -> int:

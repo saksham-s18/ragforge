@@ -1,7 +1,8 @@
 import hashlib
+import inspect
 import re
 from collections.abc import Callable, Sequence
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from uuid import UUID, uuid5
 
 from ragforge.domain.exceptions import ChunkingError
@@ -46,6 +47,8 @@ class DeterministicChunker(BaseChunker):
     - Preserved document-level and Markdown section-level provenance metadata.
     """
 
+    CHUNKER_VERSION = 1
+
     def __init__(
         self,
         chunk_size: int = 1000,
@@ -65,6 +68,38 @@ class DeterministicChunker(BaseChunker):
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
         self._token_counter = token_counter or approximate_token_count
+
+    def fingerprint_payload(self) -> dict[str, Any] | None:
+        """Return deterministic chunker configuration, or None if callable config is opaque."""
+        counter = self._token_counter
+        counter_payload_fn = getattr(counter, "fingerprint_payload", None)
+        token_counter_meta: Any
+        if callable(counter_payload_fn):
+            explicit_payload = counter_payload_fn()
+            if explicit_payload is None:
+                return None
+            token_counter_meta = {
+                "type": f"{type(counter).__module__}.{type(counter).__qualname__}",
+                "config": explicit_payload,
+            }
+        elif (
+            inspect.isfunction(counter)
+            and getattr(counter, "__closure__", None) is None
+            and getattr(counter, "__name__", None) != "<lambda>"
+        ):
+            token_counter_meta = f"{counter.__module__}.{counter.__qualname__}"
+        else:
+            # Callable class instance, closure, partial, or lambda without fingerprint_payload():
+            # cannot safely verify equivalence across instances or restarts.
+            return None
+
+        return {
+            "chunker": f"{type(self).__module__}.{type(self).__qualname__}",
+            "version": self.CHUNKER_VERSION,
+            "chunk_size": self.chunk_size,
+            "chunk_overlap": self.chunk_overlap,
+            "token_counter": token_counter_meta,
+        }
 
     def _extract_headings(self, text: str) -> list[_HeadingInfo]:
         """Find all Markdown headings with their line spans and level information."""

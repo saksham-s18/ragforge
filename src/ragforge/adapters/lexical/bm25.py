@@ -10,10 +10,25 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import UUID
 
+from ragforge.domain.exceptions import CorruptPersistenceError
 from ragforge.domain.models import Chunk, RetrievedChunk
 from ragforge.ports.lexical import BaseLexicalIndex
 
 logger = logging.getLogger(__name__)
+
+LEXICAL_INDEX_SCHEMA_VERSION = 2
+SUPPORTED_LEXICAL_SCHEMA_VERSIONS = frozenset({1, 2})
+
+
+class _UnsupportedSchemaVersionError(CorruptPersistenceError):
+    """Internal error raised when a persisted lexical index uses an unsupported schema version."""
+
+
+def _strip_vectors(chunk: Chunk) -> Chunk:
+    """Return a Chunk representation without dense or sparse vector payloads."""
+    if chunk.dense_vector is None and chunk.sparse_vector is None:
+        return chunk
+    return chunk.model_copy(update={"dense_vector": None, "sparse_vector": None})
 
 
 def tokenize(text: str) -> list[str]:
@@ -74,6 +89,7 @@ class BM25LexicalIndex(BaseLexicalIndex):
         self.b = b
         self.index_file = Path(index_file).resolve() if index_file is not None else None
         self._loaded_mtime_ns: int | None = None
+        self._loaded_schema_version: int | None = None
 
         # Primary storage: chunk_id -> Chunk
         self._chunks: dict[UUID, Chunk] = {}
@@ -133,6 +149,7 @@ class BM25LexicalIndex(BaseLexicalIndex):
             if not content:
                 self._reset_in_memory_state()
                 self._loaded_mtime_ns = mtime_ns
+                self._loaded_schema_version = None
                 return
 
             data = json.loads(content)
@@ -141,37 +158,60 @@ class BM25LexicalIndex(BaseLexicalIndex):
                     f"Expected JSON object in '{self.index_file}', got {type(data).__name__}"
                 )
 
+            raw_version = data.get("version", 1)
+            if (
+                isinstance(raw_version, bool)
+                or not isinstance(raw_version, int)
+                or raw_version not in SUPPORTED_LEXICAL_SCHEMA_VERSIONS
+            ):
+                raise _UnsupportedSchemaVersionError(
+                    f"Unsupported lexical index schema version {raw_version!r} in "
+                    f"'{self.index_file}'. Supported versions: "
+                    f"{sorted(SUPPORTED_LEXICAL_SCHEMA_VERSIONS)}."
+                )
+
             chunks_data = data.get("chunks", [])
-            chunks = [Chunk.model_validate(c) for c in chunks_data]
+            if not isinstance(chunks_data, list):
+                raise ValueError(
+                    f"Expected 'chunks' list in '{self.index_file}', got "
+                    f"{type(chunks_data).__name__}"
+                )
+
+            chunks = [_strip_vectors(Chunk.model_validate(c)) for c in chunks_data]
             self._reset_in_memory_state()
             self._index_chunks_internal(chunks)
             self._loaded_mtime_ns = mtime_ns
+            self._loaded_schema_version = raw_version
+        except CorruptPersistenceError:
+            raise
         except Exception as exc:
-            logger.warning(
-                "Failed to read lexical index from '%s': %s. Initializing empty state.",
+            logger.error(
+                "Corrupt or unreadable lexical index file '%s': %s. Original file preserved.",
                 self.index_file,
                 exc,
             )
-            self._reset_in_memory_state()
-            try:
-                self._loaded_mtime_ns = self.index_file.stat().st_mtime_ns
-            except OSError:
-                pass
+            raise CorruptPersistenceError(
+                f"Failed to load corrupt lexical index from '{self.index_file}': {exc}"
+            ) from exc
 
     def _save_to_disk(self) -> None:
-        """Atomically persist lexical index state and chunks to disk."""
+        """Atomically persist compact lexical index state and chunks to disk."""
         if self.index_file is None:
             return
 
         self.index_file.parent.mkdir(parents=True, exist_ok=True)
-        serialized_chunks = [chunk.model_dump(mode="json") for chunk in self._chunks.values()]
+        ordered_chunks = sorted(self._chunks.values(), key=lambda c: str(c.id))
+        serialized_chunks = [
+            chunk.model_dump(mode="json", exclude={"dense_vector", "sparse_vector"})
+            for chunk in ordered_chunks
+        ]
         payload = {
-            "version": 1,
+            "version": LEXICAL_INDEX_SCHEMA_VERSION,
             "k1": self.k1,
             "b": self.b,
             "chunks": serialized_chunks,
         }
-        json_text = json.dumps(payload, indent=2)
+        json_text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
         temp_file = NamedTemporaryFile(
             mode="w",
@@ -185,13 +225,43 @@ class BM25LexicalIndex(BaseLexicalIndex):
             temp_file.close()
             os.replace(temp_file.name, self.index_file)
             self._loaded_mtime_ns = self.index_file.stat().st_mtime_ns
+            self._loaded_schema_version = LEXICAL_INDEX_SCHEMA_VERSION
         except Exception:
+            if not temp_file.closed:
+                try:
+                    temp_file.close()
+                except OSError:
+                    pass
             if os.path.exists(temp_file.name):
                 try:
                     os.remove(temp_file.name)
                 except OSError:
                     pass
             raise
+
+    def _save_with_rollback(self, previous_chunks: list[Chunk] | None) -> None:
+        """Persist current state and restore in-memory snapshot if disk write fails."""
+        try:
+            self._save_to_disk()
+        except Exception:
+            if previous_chunks is not None:
+                self._reset_in_memory_state()
+                self._index_chunks_internal(previous_chunks)
+            raise
+
+    async def migrate(self) -> bool:
+        """Migrate an existing v1 lexical index file on disk to the compact v2 format.
+
+        Returns:
+            True if a legacy v1 file was loaded and rewritten as v2, False otherwise.
+        """
+        if self.index_file is None or not self.index_file.exists():
+            return False
+        self._ensure_loaded()
+        if self._loaded_schema_version != 1:
+            return False
+        self._save_to_disk()
+        return True
 
     def count(self) -> int:
         """Return the total number of indexed chunks."""
@@ -220,8 +290,10 @@ class BM25LexicalIndex(BaseLexicalIndex):
 
     async def clear(self) -> None:
         """Clear all indexed data from the lexical index."""
+        self._ensure_loaded()
+        previous_chunks = list(self._chunks.values()) if self.index_file is not None else None
         self._reset_in_memory_state()
-        self._save_to_disk()
+        self._save_with_rollback(previous_chunks)
 
     def _remove_chunk(self, chunk_id: UUID) -> None:
         """Internal helper to atomically purge a chunk from all internal indices."""
@@ -251,8 +323,9 @@ class BM25LexicalIndex(BaseLexicalIndex):
         self._ensure_loaded()
         if chunk_id not in self._chunks:
             return False
+        previous_chunks = list(self._chunks.values()) if self.index_file is not None else None
         self._remove_chunk(chunk_id)
-        self._save_to_disk()
+        self._save_with_rollback(previous_chunks)
         return True
 
     async def delete_by_document_id(self, document_id: UUID) -> None:
@@ -261,13 +334,15 @@ class BM25LexicalIndex(BaseLexicalIndex):
         matching_chunk_ids = list(self._doc_chunk_ids.get(document_id, set()))
         if not matching_chunk_ids:
             return
+        previous_chunks = list(self._chunks.values()) if self.index_file is not None else None
         for cid in matching_chunk_ids:
             self._remove_chunk(cid)
-        self._save_to_disk()
+        self._save_with_rollback(previous_chunks)
 
     def _index_chunks_internal(self, chunks: Sequence[Chunk]) -> None:
         """Internal helper to index chunks into memory structures."""
-        for chunk in chunks:
+        for raw_chunk in chunks:
+            chunk = _strip_vectors(raw_chunk)
             if chunk.id in self._chunks:
                 self._remove_chunk(chunk.id)
 
@@ -301,8 +376,9 @@ class BM25LexicalIndex(BaseLexicalIndex):
         if not chunks:
             return
         self._ensure_loaded()
+        previous_chunks = list(self._chunks.values()) if self.index_file is not None else None
         self._index_chunks_internal(chunks)
-        self._save_to_disk()
+        self._save_with_rollback(previous_chunks)
 
     def _matches_filters(self, chunk: Chunk, filters: dict[str, Any]) -> bool:
         """Evaluate whether a chunk satisfies the provided filter dictionary."""

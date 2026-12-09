@@ -264,3 +264,268 @@ def test_cli_no_args_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert exit_code == 0
     out, _ = capsys.readouterr()
     assert "usage:" in out.lower() or "ragforge" in out
+
+
+@pytest.mark.asyncio
+async def test_cli_execute_indexing_unwraps_qdrant_secret_and_validates_dimension(
+    tmp_path: Path,
+) -> None:
+    """Verify CLI uses shared dimension resolver and unwraps qdrant_api_key SecretStr."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from ragforge.cli import execute_indexing
+    from ragforge.core.config import Settings
+    from ragforge.domain.exceptions import VectorDimensionMismatchError
+
+    doc_dir = tmp_path / "docs"
+    doc_dir.mkdir()
+    (doc_dir / "sample.txt").write_text("CLI secret and dimension test.", encoding="utf-8")
+
+    parser = build_parser()
+    args = parser.parse_args(["index", str(doc_dir)])
+
+    # 1. SecretStr unwrapped for AsyncQdrantClient
+    settings_ok = Settings(
+        embedding_provider="deterministic",
+        qdrant_vector_dimension=32,
+        qdrant_api_key="qdrant-cli-secret",
+        _env_file=None,
+    )
+    mock_client = AsyncMock()
+    mock_client.collection_exists.return_value = True
+    mock_info = MagicMock()
+    mock_info.config.params.vectors.size = 32
+    mock_client.get_collection.return_value = mock_info
+
+    with (
+        patch("ragforge.cli.AsyncQdrantClient", return_value=mock_client) as mock_qdrant_cls,
+        patch("ragforge.cli.IndexingService") as mock_idx_cls,
+    ):
+        mock_idx_cls.return_value.index_path = AsyncMock()
+        await execute_indexing(args, settings_ok)
+
+    _, q_kwargs = mock_qdrant_cls.call_args
+    assert q_kwargs["api_key"] == "qdrant-cli-secret"
+
+    # 2. Explicit fastembed dimension mismatch fails fast in CLI
+    settings_bad = Settings(
+        embedding_provider="fastembed",
+        qdrant_vector_dimension=64,
+        _env_file=None,
+    )
+    mock_fe = MagicMock()
+    mock_fe.dimension = 384
+    with patch("ragforge.cli.FastEmbedProvider", return_value=mock_fe):
+        with pytest.raises(VectorDimensionMismatchError, match="does not match FastEmbed model"):
+            await execute_indexing(args, settings_bad)
+
+    # 3. CLI --provider fastembed must not bypass explicit incompatible dimension
+    args_override = parser.parse_args(["index", str(doc_dir), "--provider", "fastembed"])
+    settings_det_explicit = Settings(
+        embedding_provider="deterministic",
+        qdrant_vector_dimension=64,
+        _env_file=None,
+    )
+    with patch("ragforge.cli.FastEmbedProvider", return_value=mock_fe):
+        with pytest.raises(VectorDimensionMismatchError, match="does not match FastEmbed model"):
+            await execute_indexing(args_override, settings_det_explicit)
+
+
+def test_cli_index_returns_nonzero_on_partial_and_total_failure(tmp_path: Path) -> None:
+    """Verify CLI index returns exit code 1 when any or all documents fail."""
+    state_file = tmp_path / "state.json"
+
+    # 1. Partial failure (1 good + 1 empty)
+    partial_dir = tmp_path / "partial"
+    partial_dir.mkdir()
+    (partial_dir / "good.txt").write_text("Valid content.", encoding="utf-8")
+    (partial_dir / "empty.txt").write_text("   \n  ", encoding="utf-8")
+
+    exit_partial = main(["index", str(partial_dir), "--in-memory", "--state-file", str(state_file)])
+    assert exit_partial == 1
+
+    # 2. Total document failure (only empty file)
+    fail_dir = tmp_path / "all_fail"
+    fail_dir.mkdir()
+    (fail_dir / "bad.txt").write_text("", encoding="utf-8")
+
+    exit_total = main(["index", str(fail_dir), "--in-memory", "--state-file", str(state_file)])
+    assert exit_total == 1
+
+
+def test_cli_log_level_does_not_mutate_cached_settings(tmp_path: Path) -> None:
+    """Verify --log-level overrides do not mutate the global cached Settings instance."""
+    from ragforge.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        cached = get_settings()
+        original_level = cached.log_level
+
+        doc_dir = tmp_path / "docs"
+        doc_dir.mkdir()
+        (doc_dir / "doc.txt").write_text("Settings immutability check.", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+
+        target_level = "ERROR" if original_level != "ERROR" else "DEBUG"
+        exit_code = main(
+            [
+                "index",
+                str(doc_dir),
+                "--in-memory",
+                "--state-file",
+                str(state_file),
+                "--log-level",
+                target_level,
+            ]
+        )
+        assert exit_code == 0
+        assert get_settings().log_level == original_level
+    finally:
+        get_settings.cache_clear()
+
+
+def test_cli_index_prune_flag_is_opt_in_and_scoped(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify --prune is opt-in, scoped to target directory, and rejects single-file targets."""
+    import json
+
+    monkeypatch.setenv("RAGFORGE_HYBRID_ENABLED", "true")
+    from ragforge.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        target_dir = tmp_path / "target_docs"
+        sibling_dir = tmp_path / "sibling_docs"
+        target_dir.mkdir()
+        sibling_dir.mkdir()
+
+        keep_file = target_dir / "keep.txt"
+        gone_file = target_dir / "gone.txt"
+        sibling_gone = sibling_dir / "sibling_gone.txt"
+        keep_file.write_text("Alpha retained knowledge.", encoding="utf-8")
+        gone_file.write_text("Beta deleted knowledge.", encoding="utf-8")
+        sibling_gone.write_text("Gamma sibling knowledge.", encoding="utf-8")
+
+        state_file = tmp_path / "state.json"
+        lexical_file = tmp_path / "bm25.json"
+
+        # Initial index of both directories sharing the same state/lexical files
+        assert (
+            main(
+                [
+                    "index",
+                    str(target_dir),
+                    "--in-memory",
+                    "--state-file",
+                    str(state_file),
+                    "--lexical-index-file",
+                    str(lexical_file),
+                ]
+            )
+            == 0
+        )
+        assert (
+            main(
+                [
+                    "index",
+                    str(sibling_dir),
+                    "--in-memory",
+                    "--state-file",
+                    str(state_file),
+                    "--lexical-index-file",
+                    str(lexical_file),
+                ]
+            )
+            == 0
+        )
+
+        # Remove one file in target_dir and one in sibling_dir from disk
+        gone_file.unlink()
+        sibling_gone.unlink()
+
+        # Re-index WITHOUT --prune -> must NOT delete state records
+        capsys.readouterr()
+        assert (
+            main(
+                [
+                    "index",
+                    str(target_dir),
+                    "--in-memory",
+                    "--state-file",
+                    str(state_file),
+                    "--lexical-index-file",
+                    str(lexical_file),
+                ]
+            )
+            == 0
+        )
+        state_payload_before = json.loads(state_file.read_text(encoding="utf-8"))
+        assert len(state_payload_before) == 3
+
+        # Re-index WITH --prune -> removes gone.txt only, leaves sibling_gone untouched
+        capsys.readouterr()
+        assert (
+            main(
+                [
+                    "index",
+                    str(target_dir),
+                    "--in-memory",
+                    "--state-file",
+                    str(state_file),
+                    "--lexical-index-file",
+                    str(lexical_file),
+                    "--prune",
+                ]
+            )
+            == 0
+        )
+        out, _ = capsys.readouterr()
+        assert "Pruned (deleted):      1" in out
+        state_payload_after = json.loads(state_file.read_text(encoding="utf-8"))
+        assert str(gone_file.resolve()) not in state_payload_after
+        assert str(keep_file.resolve()) in state_payload_after
+        assert str(sibling_gone.resolve()) in state_payload_after
+
+        # Single-file target with --prune must fail safely (exit code 1)
+        assert (
+            main(
+                [
+                    "index",
+                    str(keep_file),
+                    "--in-memory",
+                    "--state-file",
+                    str(state_file),
+                    "--prune",
+                ]
+            )
+            == 1
+        )
+    finally:
+        get_settings.cache_clear()
+
+
+def test_cli_index_rejects_zero_and_negative_batch_size(tmp_path: Path) -> None:
+    """Verify --batch-size 0 does not silently fall back to settings.indexing_batch_size."""
+    doc_dir = tmp_path / "docs"
+    doc_dir.mkdir()
+    (doc_dir / "doc.txt").write_text("Batch validation check.", encoding="utf-8")
+    state_file = tmp_path / "state.json"
+
+    for bad_val in ("0", "-4"):
+        exit_code = main(
+            [
+                "index",
+                str(doc_dir),
+                "--in-memory",
+                "--state-file",
+                str(state_file),
+                "--batch-size",
+                bad_val,
+            ]
+        )
+        assert exit_code == 1
+        assert not state_file.exists()

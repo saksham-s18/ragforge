@@ -1,0 +1,124 @@
+"""Canonical domain-to-HTTP exception mapping for the FastAPI delivery layer."""
+
+import logging
+
+from fastapi import status
+
+from ragforge.domain.exceptions import (
+    AllLLMProvidersFailedError,
+    ConfigurationError,
+    DocumentNotFoundError,
+    EmbeddingError,
+    EmbeddingModelNotFoundError,
+    LLMAuthenticationError,
+    LLMConfigurationError,
+    LLMError,
+    LLMInvalidRequestError,
+    LLMRateLimitError,
+    LLMTransientError,
+    PersistenceError,
+    RAGForgeError,
+    RAGGenerationError,
+    RerankingError,
+    VectorDimensionMismatchError,
+    VectorStoreConnectionError,
+    VectorStoreError,
+)
+
+logger = logging.getLogger(__name__)
+
+_EXCEPTION_MAPPINGS: list[tuple[type[RAGForgeError], int, str]] = [
+    (
+        DocumentNotFoundError,
+        status.HTTP_404_NOT_FOUND,
+        "Requested document could not be found.",
+    ),
+    (
+        VectorDimensionMismatchError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Vector store dimension configuration mismatch.",
+    ),
+    (
+        VectorStoreConnectionError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "Vector store is currently unavailable.",
+    ),
+    (
+        VectorStoreError,
+        status.HTTP_502_BAD_GATEWAY,
+        "Vector store operation failed.",
+    ),
+    (
+        EmbeddingModelNotFoundError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Configured embedding model could not be loaded.",
+    ),
+    (
+        EmbeddingError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Embedding generation failed.",
+    ),
+    (
+        RerankingError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Retrieval reranking failed.",
+    ),
+    (
+        LLMConfigurationError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "LLM provider configuration error.",
+    ),
+    (
+        LLMAuthenticationError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Authentication failed with configured LLM provider.",
+    ),
+    (
+        AllLLMProvidersFailedError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "All configured LLM providers are currently unavailable.",
+    ),
+    (
+        LLMRateLimitError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "LLM provider is currently unavailable or rate-limited.",
+    ),
+    (
+        LLMTransientError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "LLM provider is currently unavailable or rate-limited.",
+    ),
+    (
+        LLMInvalidRequestError,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "Generation request was rejected by the LLM provider.",
+    ),
+    (
+        LLMError,
+        status.HTTP_502_BAD_GATEWAY,
+        "Failed to generate answer from upstream LLM provider.",
+    ),
+    (
+        ConfigurationError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Application configuration error.",
+    ),
+    (
+        PersistenceError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Persistence storage error.",
+    ),
+    (
+        RAGGenerationError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "Failed to synthesize RAG response.",
+    ),
+]
+
+
+def map_domain_exception(exc: RAGForgeError) -> tuple[int, str]:
+    """Map a domain RAGForgeError to a safe HTTP status code and sanitized message."""
+    for exc_type, status_code, detail in _EXCEPTION_MAPPINGS:
+        if isinstance(exc, exc_type):
+            return status_code, detail
+    return status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error during RAG processing."

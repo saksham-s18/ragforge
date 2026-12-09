@@ -13,14 +13,21 @@ from ragforge.adapters.fusion import ReciprocalRankFusion
 from ragforge.adapters.lexical import BM25LexicalIndex
 from ragforge.adapters.llm import GroqLLMProvider, OpenAILLMProvider
 from ragforge.adapters.rerankers import DeterministicReranker
+from ragforge.adapters.state import JsonFileIndexStateStore
 from ragforge.adapters.vector_stores import QdrantVectorStore
-from ragforge.core.config import Settings, get_settings
-from ragforge.domain.enums import SearchStrategy
+from ragforge.core.config import (
+    Settings,
+    get_settings,
+    resolve_vector_dimension,
+    unwrap_secret,
+)
+from ragforge.domain.exceptions import ConfigurationError, LLMConfigurationError
 from ragforge.ports.embeddings import BaseEmbeddingProvider
 from ragforge.ports.fusion import BaseScoreFusion
 from ragforge.ports.lexical import BaseLexicalIndex
 from ragforge.ports.llm import BaseLLMProvider
 from ragforge.ports.reranker import BaseReranker
+from ragforge.ports.state import BaseIndexStateStore
 from ragforge.ports.vector_store import BaseVectorStore
 from ragforge.services.indexing import IndexingService
 from ragforge.services.llm_router import LLMRouter
@@ -127,7 +134,7 @@ def get_fusion(
             lexical_weight=app_settings.rrf_lexical_weight,
         )
     else:
-        raise ValueError(f"Unsupported fusion strategy: {app_settings.fusion_strategy}")
+        raise ConfigurationError(f"Unsupported fusion strategy: {app_settings.fusion_strategy}")
 
     if request is not None:
         request.app.state.fusion = fusion
@@ -146,17 +153,25 @@ def get_embedding_provider(
 
     app_settings = _resolve_settings(settings, request)
     if request is not None:
-        provider = getattr(request.app.state, "embedding_provider", None)
-        if provider is not None:
-            return cast(BaseEmbeddingProvider, provider)
+        cached_provider = getattr(request.app.state, "embedding_provider", None)
+        if cached_provider is not None:
+            return cast(BaseEmbeddingProvider, cached_provider)
 
-    if app_settings.embedding_provider == "fastembed":
+    provider_name = app_settings.embedding_provider.strip().lower()
+    provider: BaseEmbeddingProvider
+    if provider_name == "fastembed":
         provider = FastEmbedProvider(
             model_name=app_settings.embedding_model,
+            batch_size=app_settings.indexing_batch_size,
             cache_dir=app_settings.embedding_cache_dir,
         )
-    else:
+    elif provider_name == "deterministic":
         provider = DeterministicEmbeddingProvider(dimension=app_settings.qdrant_vector_dimension)
+    else:
+        raise ConfigurationError(
+            f"Unsupported embedding provider '{app_settings.embedding_provider}'. "
+            "Supported providers: 'deterministic', 'fastembed'."
+        )
 
     if request is not None:
         request.app.state.embedding_provider = provider
@@ -177,11 +192,14 @@ def get_vector_store(
         if store is not None:
             return cast(BaseVectorStore, store)
 
+    embedding_provider = get_embedding_provider(app_settings, request=request)
+    dimension = resolve_vector_dimension(app_settings, embedding_provider)
+
     store = QdrantVectorStore(
         url=app_settings.qdrant_url,
-        api_key=app_settings.qdrant_api_key,
+        api_key=unwrap_secret(app_settings.qdrant_api_key),
         collection_name=app_settings.qdrant_collection,
-        dimension=app_settings.qdrant_vector_dimension,
+        dimension=dimension,
     )
     if request is not None:
         request.app.state.vector_store = store
@@ -203,21 +221,27 @@ def get_primary_llm_provider(
         if provider is not None:
             return cast(BaseLLMProvider, provider)
 
-    if app_settings.llm_provider == "openai":
+    llm_provider_name = app_settings.llm_provider.strip().lower()
+    if llm_provider_name == "openai":
         provider = OpenAILLMProvider(
-            api_key=app_settings.openai_api_key,
+            api_key=unwrap_secret(app_settings.openai_api_key),
+            model=app_settings.llm_model,
+            temperature=app_settings.llm_temperature,
+            max_tokens=app_settings.llm_max_tokens,
+            timeout=app_settings.llm_timeout,
+        )
+    elif llm_provider_name == "groq":
+        provider = GroqLLMProvider(
+            api_key=unwrap_secret(app_settings.groq_api_key),
             model=app_settings.llm_model,
             temperature=app_settings.llm_temperature,
             max_tokens=app_settings.llm_max_tokens,
             timeout=app_settings.llm_timeout,
         )
     else:
-        provider = GroqLLMProvider(
-            api_key=app_settings.groq_api_key,
-            model=app_settings.llm_model,
-            temperature=app_settings.llm_temperature,
-            max_tokens=app_settings.llm_max_tokens,
-            timeout=app_settings.llm_timeout,
+        raise LLMConfigurationError(
+            f"Unsupported primary LLM provider '{app_settings.llm_provider}'.",
+            provider=app_settings.llm_provider,
         )
 
     if request is not None:
@@ -240,21 +264,35 @@ def get_fallback_llm_provider(
         return cast(BaseLLMProvider | None, request.app.state.fallback_llm_provider)
 
     provider: BaseLLMProvider | None = None
-    if app_settings.llm_fallback_provider == "openai" and app_settings.openai_api_key:
-        provider = OpenAILLMProvider(
-            api_key=app_settings.openai_api_key,
-            model=app_settings.llm_fallback_model,
-            temperature=app_settings.llm_temperature,
-            max_tokens=app_settings.llm_max_tokens,
-            timeout=app_settings.llm_timeout,
-        )
-    elif app_settings.llm_fallback_provider == "groq" and app_settings.groq_api_key:
-        provider = GroqLLMProvider(
-            api_key=app_settings.groq_api_key,
-            model=app_settings.llm_fallback_model,
-            temperature=app_settings.llm_temperature,
-            max_tokens=app_settings.llm_max_tokens,
-            timeout=app_settings.llm_timeout,
+    openai_api_key = unwrap_secret(app_settings.openai_api_key)
+    groq_api_key = unwrap_secret(app_settings.groq_api_key)
+    fallback_name = (
+        app_settings.llm_fallback_provider.strip().lower()
+        if app_settings.llm_fallback_provider is not None
+        else None
+    )
+    if fallback_name == "openai":
+        if openai_api_key:
+            provider = OpenAILLMProvider(
+                api_key=openai_api_key,
+                model=app_settings.llm_fallback_model,
+                temperature=app_settings.llm_temperature,
+                max_tokens=app_settings.llm_max_tokens,
+                timeout=app_settings.llm_timeout,
+            )
+    elif fallback_name == "groq":
+        if groq_api_key:
+            provider = GroqLLMProvider(
+                api_key=groq_api_key,
+                model=app_settings.llm_fallback_model,
+                temperature=app_settings.llm_temperature,
+                max_tokens=app_settings.llm_max_tokens,
+                timeout=app_settings.llm_timeout,
+            )
+    elif fallback_name:
+        raise LLMConfigurationError(
+            f"Unsupported fallback LLM provider '{app_settings.llm_fallback_provider}'.",
+            provider=app_settings.llm_fallback_provider,
         )
 
     if request is not None:
@@ -279,14 +317,14 @@ def get_reranker(
         if reranker is not None:
             return cast(BaseReranker, reranker)
 
-    if app_settings.reranker_provider == "deterministic":
+    reranker_name = app_settings.reranker_provider.strip().lower()
+    if reranker_name == "deterministic":
         reranker = DeterministicReranker()
     else:
-        logger.warning(
-            "Unknown reranker provider '%s'; falling back to deterministic",
-            app_settings.reranker_provider,
+        raise ConfigurationError(
+            f"Unsupported reranker provider '{app_settings.reranker_provider}'. "
+            "Supported providers: 'deterministic'."
         )
-        reranker = DeterministicReranker()
 
     if request is not None:
         request.app.state.reranker = reranker
@@ -317,11 +355,31 @@ def get_retrieval_service(
         vector_store=vector_store,
         lexical_index=lexical_index,
         fusion=fusion,
-        default_search_strategy=SearchStrategy.DENSE,
+        default_search_strategy=app_settings.default_search_strategy,
     )
     if request is not None:
         request.app.state.retrieval_service = service
     return service
+
+
+def get_state_store(
+    settings: Settings | None = None,
+    request: Request = None,  # type: ignore[assignment]
+) -> BaseIndexStateStore:
+    """Instantiate or retrieve the application-scoped index state store adapter."""
+    if request is not None and get_state_store in request.app.dependency_overrides:
+        return cast(BaseIndexStateStore, request.app.dependency_overrides[get_state_store]())
+
+    app_settings = _resolve_settings(settings, request)
+    if request is not None:
+        cached_state_store = getattr(request.app.state, "state_store", None)
+        if cached_state_store is not None:
+            return cast(BaseIndexStateStore, cached_state_store)
+
+    state_store = JsonFileIndexStateStore(file_path=app_settings.index_state_file)
+    if request is not None:
+        request.app.state.state_store = state_store
+    return state_store
 
 
 def get_indexing_service(
@@ -341,12 +399,15 @@ def get_indexing_service(
     embedding_provider = get_embedding_provider(app_settings, request=request)
     vector_store = get_vector_store(app_settings, request=request)
     lexical_index = get_lexical_index(app_settings, request=request)
+    state_store = get_state_store(app_settings, request=request)
 
     service = IndexingService(
         embedding_provider=embedding_provider,
         vector_store=vector_store,
+        state_store=state_store,
         batch_size=app_settings.indexing_batch_size,
         lexical_index=lexical_index,
+        collection_name=app_settings.qdrant_collection,
     )
     if request is not None:
         request.app.state.indexing_service = service
@@ -402,6 +463,7 @@ __all__ = [
     "get_rag_service",
     "get_reranker",
     "get_retrieval_service",
+    "get_state_store",
     "get_vector_store",
     "reset_dependencies",
 ]

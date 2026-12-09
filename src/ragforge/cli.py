@@ -19,7 +19,12 @@ from ragforge.adapters.vector_stores import (
     InMemoryVectorStore,
     QdrantVectorStore,
 )
-from ragforge.core.config import Settings, get_settings
+from ragforge.core.config import (
+    Settings,
+    get_settings,
+    resolve_vector_dimension,
+    unwrap_secret,
+)
 from ragforge.core.logging import setup_logging
 from ragforge.domain.enums import SearchStrategy
 from ragforge.domain.exceptions import (
@@ -101,10 +106,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use an in-memory vector store instead of Qdrant (useful for offline tests).",
     )
+    # --prune flag
     index_parser.add_argument(
         "--force",
         action="store_true",
         help="Force reindex all discovered documents, ignoring saved index state.",
+    )
+    index_parser.add_argument(
+        "--prune",
+        action="store_true",
+        help=(
+            "Prune stale records for documents deleted under the target directory. "
+            "Disabled by default."
+        ),
     )
     index_parser.add_argument(
         "--hybrid",
@@ -239,6 +253,8 @@ def print_indexing_report(path: str, result: IndexingResult) -> None:
     print(f" Updated (changed):     {result.updated_documents}")
     print(f" Skipped (unchanged):   {result.skipped_documents}")
     print(f" Failed:                {result.failed_documents}")
+    if result.pruned_documents > 0:
+        print(f" Pruned (deleted):      {result.pruned_documents}")
     print(f" Chunks created:        {result.chunks_created}")
     print(f" Vectors upserted:      {result.vectors_upserted}")
     print(f" Duration:              {result.duration_seconds:.4f}s")
@@ -253,26 +269,39 @@ def print_indexing_report(path: str, result: IndexingResult) -> None:
 
 async def execute_indexing(args: argparse.Namespace, settings: Settings) -> IndexingResult:
     """Set up dependencies and execute the indexing pipeline."""
-    batch_size = args.batch_size or settings.indexing_batch_size
-    provider_name = args.provider or settings.embedding_provider
-    collection_name = args.collection or settings.qdrant_collection
-    qdrant_url = args.qdrant_url or settings.qdrant_url
-    state_file = args.state_file or settings.index_state_file
+    batch_size = args.batch_size if args.batch_size is not None else settings.indexing_batch_size
+    if batch_size <= 0:
+        raise ValueError(f"--batch-size must be greater than 0, got {batch_size}")
+    provider_name = (
+        (args.provider if args.provider is not None else settings.embedding_provider)
+        .strip()
+        .lower()
+    )
+    collection_name = args.collection if args.collection is not None else settings.qdrant_collection
+    qdrant_url = args.qdrant_url if args.qdrant_url is not None else settings.qdrant_url
+    state_file = args.state_file if args.state_file is not None else settings.index_state_file
 
     # Initialize Embedding Provider
     provider: BaseEmbeddingProvider
-    dimension: int
     if provider_name == "fastembed":
-        fastembed_provider = FastEmbedProvider(
+        provider = FastEmbedProvider(
             model_name=settings.embedding_model,
             batch_size=batch_size,
             cache_dir=settings.embedding_cache_dir,
         )
-        provider = fastembed_provider
-        dimension = fastembed_provider.dimension
+    elif provider_name == "deterministic":
+        provider = DeterministicEmbeddingProvider(dimension=settings.qdrant_vector_dimension)
     else:
-        dimension = settings.qdrant_vector_dimension
-        provider = DeterministicEmbeddingProvider(dimension=dimension)
+        raise ValueError(
+            f"Unsupported embedding provider '{provider_name}'. "
+            "Supported providers: 'deterministic', 'fastembed'."
+        )
+
+    dimension = resolve_vector_dimension(
+        settings,
+        provider,
+        provider_override=args.provider,
+    )
 
     # Initialize Vector Store
     vector_store: BaseVectorStore
@@ -283,7 +312,7 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
         else:
             qdrant_client = AsyncQdrantClient(
                 url=qdrant_url,
-                api_key=settings.qdrant_api_key,
+                api_key=unwrap_secret(settings.qdrant_api_key),
                 check_compatibility=False,
             )
             store = QdrantVectorStore(
@@ -312,8 +341,9 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
             ):
                 lexical_file = None
             else:
+                raw_lex_file = getattr(args, "lexical_index_file", None)
                 lexical_file = (
-                    getattr(args, "lexical_index_file", None) or settings.lexical_index_file
+                    raw_lex_file if raw_lex_file is not None else settings.lexical_index_file
                 )
             lexical_index = BM25LexicalIndex(index_file=lexical_file)
 
@@ -324,9 +354,14 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
             state_store=state_store,
             batch_size=batch_size,
             lexical_index=lexical_index,
+            collection_name=collection_name if not args.in_memory else "in_memory",
         )
 
-        return await service.index_path(args.path, force=args.force)
+        return await service.index_path(
+            args.path,
+            force=args.force,
+            prune_missing=bool(getattr(args, "prune", False)),
+        )
 
     finally:
         if qdrant_client is not None:
@@ -337,20 +372,34 @@ def run_index_command(args: argparse.Namespace) -> int:
     """Handler for 'index' subcommand."""
     settings = get_settings()
     if args.log_level:
-        settings.log_level = args.log_level
+        settings = settings.model_copy(update={"log_level": args.log_level})
     setup_logging(settings)
 
     try:
         result = asyncio.run(execute_indexing(args, settings))
         print_indexing_report(args.path, result)
-        return 0 if result.is_success else 0  # Completed run returns 0 even with partial doc errors
+        if not result.is_success:
+            logger.error(
+                "Indexing completed with %d failed document(s) for path '%s'.",
+                result.failed_documents,
+                args.path,
+            )
+            return 1
+        return 0
     except DocumentNotFoundError as exc:
+        logger.error("Indexing failed: document path not found (%s).", exc)
         print(f"\n[ERROR] Document path not found: {exc}", file=sys.stderr)
         return 1
+    except ValueError as exc:
+        logger.error("Indexing failed: invalid parameter (%s).", exc)
+        print(f"\n[ERROR] Invalid parameter: {exc}", file=sys.stderr)
+        return 1
     except RAGForgeError as exc:
+        logger.error("Indexing failed (%s): %s", type(exc).__name__, exc)
         print(f"\n[ERROR] RAGForge error during indexing: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
+        logger.exception("Unexpected error during indexing: %s", type(exc).__name__)
         print(f"\n[FATAL] Unexpected error during indexing: {exc}", file=sys.stderr)
         return 1
 
@@ -400,25 +449,36 @@ async def execute_retrieval_evaluation(
 
     dataset = load_evaluation_dataset(args.dataset)
 
-    provider_name = args.provider or settings.embedding_provider
-    collection_name = args.collection or settings.qdrant_collection
-    qdrant_url = args.qdrant_url or settings.qdrant_url
+    provider_name = (
+        (args.provider if args.provider is not None else settings.embedding_provider)
+        .strip()
+        .lower()
+    )
+    collection_name = args.collection if args.collection is not None else settings.qdrant_collection
+    qdrant_url = args.qdrant_url if args.qdrant_url is not None else settings.qdrant_url
     batch_size = settings.indexing_batch_size
 
     # Initialize Embedding Provider
     provider: BaseEmbeddingProvider
-    dimension: int
     if provider_name == "fastembed":
-        fastembed_provider = FastEmbedProvider(
+        provider = FastEmbedProvider(
             model_name=settings.embedding_model,
             batch_size=batch_size,
             cache_dir=settings.embedding_cache_dir,
         )
-        provider = fastembed_provider
-        dimension = fastembed_provider.dimension
+    elif provider_name == "deterministic":
+        provider = DeterministicEmbeddingProvider(dimension=settings.qdrant_vector_dimension)
     else:
-        dimension = settings.qdrant_vector_dimension
-        provider = DeterministicEmbeddingProvider(dimension=dimension)
+        raise ValueError(
+            f"Unsupported embedding provider '{provider_name}'. "
+            "Supported providers: 'deterministic', 'fastembed'."
+        )
+
+    dimension = resolve_vector_dimension(
+        settings,
+        provider,
+        provider_override=args.provider,
+    )
 
     # Initialize Vector Store
     vector_store: BaseVectorStore
@@ -430,7 +490,7 @@ async def execute_retrieval_evaluation(
         else:
             qdrant_client = AsyncQdrantClient(
                 url=qdrant_url,
-                api_key=settings.qdrant_api_key,
+                api_key=unwrap_secret(settings.qdrant_api_key),
                 check_compatibility=False,
             )
             store = QdrantVectorStore(
@@ -459,8 +519,9 @@ async def execute_retrieval_evaluation(
             ):
                 lexical_file = None
             else:
+                raw_lex_file = getattr(args, "lexical_index_file", None)
                 lexical_file = (
-                    getattr(args, "lexical_index_file", None) or settings.lexical_index_file
+                    raw_lex_file if raw_lex_file is not None else settings.lexical_index_file
                 )
             lexical_index = BM25LexicalIndex(index_file=lexical_file)
 
@@ -480,6 +541,7 @@ async def execute_retrieval_evaluation(
                 vector_store=vector_store,
                 batch_size=batch_size,
                 lexical_index=lexical_index,
+                collection_name=collection_name if not args.in_memory else "in_memory",
             )
             await indexing_service.index_path(args.index_path)
 
@@ -516,7 +578,7 @@ def run_evaluate_retrieval_command(args: argparse.Namespace) -> int:
     """Handler for 'evaluate retrieval' subcommand."""
     settings = get_settings()
     if args.log_level:
-        settings.log_level = args.log_level
+        settings = settings.model_copy(update={"log_level": args.log_level})
     setup_logging(settings)
 
     try:
@@ -534,18 +596,23 @@ def run_evaluate_retrieval_command(args: argparse.Namespace) -> int:
             )
         return 0
     except DocumentNotFoundError as exc:
+        logger.error("Evaluation failed: file not found (%s).", exc)
         print(f"\n[ERROR] File not found: {exc}", file=sys.stderr)
         return 1
     except DatasetValidationError as exc:
+        logger.error("Evaluation failed: dataset validation error (%s).", exc)
         print(f"\n[ERROR] Dataset validation error: {exc}", file=sys.stderr)
         return 1
     except ValueError as exc:
+        logger.error("Evaluation failed: invalid parameter (%s).", exc)
         print(f"\n[ERROR] Invalid parameter: {exc}", file=sys.stderr)
         return 1
     except RAGForgeError as exc:
+        logger.error("Evaluation failed (%s): %s", type(exc).__name__, exc)
         print(f"\n[ERROR] RAGForge error during evaluation: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
+        logger.exception("Unexpected error during evaluation: %s", type(exc).__name__)
         print(f"\n[FATAL] Unexpected error during evaluation: {exc}", file=sys.stderr)
         return 1
 

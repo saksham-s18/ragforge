@@ -284,3 +284,61 @@ def test_chunker_custom_token_counter() -> None:
     assert custom_counter_called is True
     assert len(chunks) == 1
     assert chunks[0].token_count == 5
+
+
+def test_chunker_fingerprint_payload_reflects_version_and_params() -> None:
+    """Verify fingerprint_payload captures module/type, version, params, and opaque callables."""
+    c_default = DeterministicChunker(chunk_size=500, chunk_overlap=50)
+    payload_a = c_default.fingerprint_payload()
+    assert payload_a is not None
+    assert payload_a["chunker"] == "ragforge.adapters.chunkers.text.DeterministicChunker"
+    assert payload_a["version"] == DeterministicChunker.CHUNKER_VERSION == 1
+    assert payload_a["chunk_size"] == 500
+    assert payload_a["chunk_overlap"] == 50
+
+    c_size = DeterministicChunker(chunk_size=250, chunk_overlap=50)
+    c_overlap = DeterministicChunker(chunk_size=500, chunk_overlap=100)
+
+    def word_counter(text: str) -> int:
+        return len(text.split())
+
+    c_counter = DeterministicChunker(
+        chunk_size=500,
+        chunk_overlap=50,
+        token_counter=word_counter,
+    )
+    assert c_size.fingerprint_payload() != payload_a
+    assert c_overlap.fingerprint_payload() != payload_a
+    assert c_counter.fingerprint_payload() != payload_a
+    assert c_default.fingerprint_payload() == payload_a
+
+    # Opaque callable instance or lambda/closure must return None (disable skip safely)
+    class OpaqueCallableCounter:
+        def __init__(self, scale: int) -> None:
+            self.scale = scale
+
+        def __call__(self, text: str) -> int:
+            return max(1, len(text) // self.scale)
+
+    assert (
+        DeterministicChunker(token_counter=OpaqueCallableCounter(2)).fingerprint_payload() is None
+    )
+    assert (
+        DeterministicChunker(token_counter=lambda s: len(s.split())).fingerprint_payload() is None
+    )
+
+    # Configured callable implementing fingerprint_payload() produces distinct stable payloads
+    class ConfiguredCallableCounter:
+        def __init__(self, scale: int) -> None:
+            self.scale = scale
+
+        def fingerprint_payload(self) -> dict[str, int]:
+            return {"scale": self.scale}
+
+        def __call__(self, text: str) -> int:
+            return max(1, len(text) // self.scale)
+
+    fp_s2 = DeterministicChunker(token_counter=ConfiguredCallableCounter(2)).fingerprint_payload()
+    fp_s4 = DeterministicChunker(token_counter=ConfiguredCallableCounter(4)).fingerprint_payload()
+    assert fp_s2 is not None and fp_s4 is not None
+    assert fp_s2 != fp_s4

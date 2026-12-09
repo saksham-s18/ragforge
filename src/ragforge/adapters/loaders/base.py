@@ -1,4 +1,5 @@
 import hashlib
+import os
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -17,14 +18,68 @@ from ragforge.ports.loaders import BaseDocumentLoader
 # Deterministic namespace for RAGForge document identity generation
 RAGFORGE_DOC_NAMESPACE = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
 
+LEGACY_DOCUMENT_IDENTITY_VERSION = 1
+DOCUMENT_IDENTITY_VERSION = 2
+
+
+def canonicalize_source_path(
+    source: str | Path,
+    *,
+    base_dir: str | Path | None = None,
+    case_sensitive: bool | None = None,
+) -> str:
+    """Normalize a source file path into a canonical POSIX string for identity derivation."""
+    resolved = Path(source).resolve()
+    if base_dir is not None:
+        resolved_base = Path(base_dir).resolve()
+        try:
+            canonical = resolved.relative_to(resolved_base).as_posix()
+        except ValueError:
+            canonical = resolved.as_posix()
+    else:
+        canonical = resolved.as_posix()
+
+    is_case_sensitive = (os.name != "nt") if case_sensitive is None else case_sensitive
+    if not is_case_sensitive:
+        return canonical.lower()
+    return canonical
+
+
+def generate_document_id_for_source(
+    source: str | Path,
+    *,
+    base_dir: str | Path | None = None,
+    case_sensitive: bool | None = None,
+) -> UUID:
+    """Generate a deterministic UUIDv5 document identifier from canonical source identity."""
+    canonical = canonicalize_source_path(
+        source,
+        base_dir=base_dir,
+        case_sensitive=case_sensitive,
+    )
+    return uuid5(RAGFORGE_DOC_NAMESPACE, f"urn:ragforge:source:{canonical}")
+
 
 def generate_document_id(content_hash: str) -> UUID:
-    """Generate a deterministic UUIDv5 identifier for a document based on content hash."""
+    """Generate a legacy (v1) deterministic UUIDv5 identifier from content hash."""
     return uuid5(RAGFORGE_DOC_NAMESPACE, f"urn:ragforge:doc:{content_hash}")
+
+
+def is_path_within_scope(candidate: str | Path, root: str | Path) -> bool:
+    """Return True when resolved candidate lies at or inside resolved root directory."""
+    canon_root = canonicalize_source_path(root)
+    canon_cand = canonicalize_source_path(candidate)
+    if canon_root == "/":
+        return canon_cand.startswith("/")
+    if len(canon_root) == 3 and canon_root.endswith(":/"):
+        return canon_cand.startswith(canon_root)
+    return canon_cand == canon_root or canon_cand.startswith(f"{canon_root}/")
 
 
 class BaseFileLoader(BaseDocumentLoader, ABC):
     """Abstract base adapter for reading local text-based files into domain Documents."""
+
+    LOADER_VERSION = 1
 
     @property
     @abstractmethod
@@ -39,6 +94,15 @@ class BaseFileLoader(BaseDocumentLoader, ABC):
     def _extract_title(self, path: Path, content: str) -> str:
         """Extract or derive a human-readable title for the document."""
         return path.name
+
+    def fingerprint_payload(self) -> dict[str, Any]:
+        """Return deterministic loader identity and version metadata."""
+        return {
+            "loader": f"{type(self).__module__}.{type(self).__qualname__}",
+            "version": self.LOADER_VERSION,
+            "extensions": sorted(self.supported_extensions),
+            "mime_type": str(self.mime_type),
+        }
 
     async def load(self, source: str | Path, allow_empty: bool = False, **kwargs: Any) -> Document:
         """Parse source file into a domain Document entity.
@@ -91,7 +155,12 @@ class BaseFileLoader(BaseDocumentLoader, ABC):
         content_hash = hashlib.sha256(raw_content.encode("utf-8")).hexdigest()
 
         custom_id: UUID | None = kwargs.get("document_id")
-        doc_id = custom_id if custom_id is not None else generate_document_id(content_hash)
+        base_dir: str | Path | None = kwargs.get("base_dir")
+        doc_id = (
+            custom_id
+            if custom_id is not None
+            else generate_document_id_for_source(path, base_dir=base_dir)
+        )
 
         custom_title: str | None = kwargs.get("title")
         title = custom_title if custom_title else self._extract_title(path, raw_content)

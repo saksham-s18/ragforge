@@ -1,8 +1,25 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from ragforge.domain.enums import SearchStrategy
+from ragforge.domain.exceptions import VectorDimensionMismatchError
+from ragforge.ports.embeddings import BaseEmbeddingProvider
+
+
+def unwrap_secret(value: SecretStr | str | None) -> str | None:
+    """Safely unwrap a SecretStr or plain string at external client boundaries.
+
+    Returns None when the secret is unset or consists solely of whitespace.
+    """
+    if value is None:
+        return None
+    raw = value.get_secret_value() if isinstance(value, SecretStr) else value
+    if not raw or not raw.strip():
+        return None
+    return raw
 
 
 class Settings(BaseSettings):
@@ -27,7 +44,7 @@ class Settings(BaseSettings):
     port: int = 8000
 
     # Placeholders for future services (optional defaults, no hardcoded secrets)
-    database_url: str | None = Field(
+    database_url: SecretStr | None = Field(
         default=None,
         description="PostgreSQL async connection string",
     )
@@ -35,7 +52,7 @@ class Settings(BaseSettings):
         default="http://localhost:6333",
         description="Qdrant vector database endpoint URL",
     )
-    qdrant_api_key: str | None = Field(
+    qdrant_api_key: SecretStr | None = Field(
         default=None,
         description="Optional API key for Qdrant Cloud or protected instances",
     )
@@ -45,11 +62,12 @@ class Settings(BaseSettings):
     )
     qdrant_vector_dimension: int = Field(
         default=64,
+        gt=0,
         description="Configured vector dimensionality for Qdrant collection",
     )
-    embedding_provider: str = Field(
+    embedding_provider: Literal["deterministic", "fastembed"] = Field(
         default="deterministic",
-        description="Embedding provider identifier (e.g. deterministic, fastembed)",
+        description="Embedding provider identifier ('deterministic' or 'fastembed')",
     )
     embedding_model: str = Field(
         default="BAAI/bge-small-en-v1.5",
@@ -59,12 +77,12 @@ class Settings(BaseSettings):
         default=None,
         description="Optional local cache directory for embedding models",
     )
-    groq_api_key: str | None = Field(
+    groq_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("GROQ_API_KEY", "RAGFORGE_GROQ_API_KEY"),
         description="Groq API key for primary LLM generation",
     )
-    openai_api_key: str | None = Field(
+    openai_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("OPENAI_API_KEY", "RAGFORGE_OPENAI_API_KEY"),
         description="OpenAI API key for fallback LLM generation",
@@ -103,6 +121,7 @@ class Settings(BaseSettings):
     )
     indexing_batch_size: int = Field(
         default=32,
+        gt=0,
         description="Default batch size for chunk embedding and upserting",
     )
     index_state_file: str = Field(
@@ -134,6 +153,13 @@ class Settings(BaseSettings):
         default=False,
         description="Enable hybrid retrieval (dense + lexical BM25 with score fusion)",
     )
+    default_search_strategy: SearchStrategy = Field(
+        default=SearchStrategy.DENSE,
+        description=(
+            "Default retrieval search strategy when omitted from requests "
+            "('dense', 'sparse', or 'hybrid')"
+        ),
+    )
     lexical_index_file: str = Field(
         default=".ragforge/lexical_index.json",
         description="Path to JSON file persisting lexical BM25 index state and chunks",
@@ -163,6 +189,22 @@ class Settings(BaseSettings):
         description="Candidate pool size retrieved from hybrid channels prior to top-k selection",
     )
 
+    @field_validator("embedding_provider", mode="before")
+    @classmethod
+    def normalize_embedding_provider(cls, v: Any) -> Any:
+        """Normalize embedding provider string before Literal validation."""
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+    @field_validator("default_search_strategy", mode="before")
+    @classmethod
+    def normalize_default_search_strategy(cls, v: Any) -> Any:
+        """Normalize default_search_strategy string before Enum validation."""
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
     @field_validator("fusion_strategy")
     @classmethod
     def validate_fusion_strategy(cls, v: str) -> str:
@@ -173,6 +215,68 @@ class Settings(BaseSettings):
                 f"Unsupported fusion strategy '{v}'. Only 'rrf' is currently supported."
             )
         return strategy
+
+    @model_validator(mode="after")
+    def validate_search_strategy_configuration(self) -> "Settings":
+        """Reject hybrid/sparse default search strategy when hybrid retrieval is disabled."""
+        if (
+            self.default_search_strategy in (SearchStrategy.HYBRID, SearchStrategy.SPARSE)
+            and not self.hybrid_enabled
+        ):
+            raise ValueError(
+                f"default_search_strategy='{self.default_search_strategy.value}' requires "
+                "hybrid_enabled=True."
+            )
+        return self
+
+
+def resolve_vector_dimension(
+    settings: Settings,
+    embedding_provider: BaseEmbeddingProvider,
+    provider_override: str | None = None,
+) -> int:
+    """Resolve and validate vector dimensionality across embedding provider and vector store."""
+    effective_provider = (
+        (provider_override if provider_override is not None else settings.embedding_provider)
+        .strip()
+        .lower()
+    )
+    if effective_provider not in ("deterministic", "fastembed"):
+        raise ValueError(
+            f"Unsupported embedding provider '{effective_provider}'. "
+            "Supported providers: 'deterministic', 'fastembed'."
+        )
+
+    raw_dim = getattr(embedding_provider, "dimension", None)
+    provider_dim = raw_dim if isinstance(raw_dim, int) and not isinstance(raw_dim, bool) else None
+    if provider_dim is not None and provider_dim <= 0:
+        raise ValueError(
+            f"Embedding provider '{effective_provider}' reported invalid dimension: {provider_dim}."
+        )
+
+    if effective_provider == "fastembed":
+        resolved_dim = (
+            provider_dim if provider_dim is not None else settings.qdrant_vector_dimension
+        )
+        explicit_dim_set = "qdrant_vector_dimension" in settings.model_fields_set
+        if (
+            explicit_dim_set
+            and provider_dim is not None
+            and settings.qdrant_vector_dimension != provider_dim
+        ):
+            raise VectorDimensionMismatchError(
+                f"Configured qdrant_vector_dimension ({settings.qdrant_vector_dimension}) "
+                f"does not match FastEmbed model '{settings.embedding_model}' dimension "
+                f"({provider_dim})."
+            )
+        return resolved_dim
+
+    if provider_dim is not None and provider_dim != settings.qdrant_vector_dimension:
+        raise VectorDimensionMismatchError(
+            f"Deterministic embedding provider dimension ({provider_dim}) does not match "
+            f"configured qdrant_vector_dimension ({settings.qdrant_vector_dimension})."
+        )
+    return provider_dim if provider_dim is not None else settings.qdrant_vector_dimension
 
 
 @lru_cache
