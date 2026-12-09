@@ -3,7 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from ragforge.adapters.loaders import MarkdownDocumentLoader, TextDocumentLoader
+from ragforge.adapters.loaders import (
+    MarkdownDocumentLoader,
+    TextDocumentLoader,
+    canonicalize_source_path,
+    generate_document_id_for_source,
+)
 from ragforge.domain.enums import DocumentStatus, MimeType
 from ragforge.domain.exceptions import (
     DocumentNotFoundError,
@@ -179,7 +184,7 @@ async def test_loader_empty_file_allowed(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_loader_content_hash_determinism(tmp_path: Path) -> None:
-    """Verify identical content across different files generates identical hash and ID."""
+    """Verify identical content across different paths shares content_hash but gets distinct IDs."""
     content = "Identical content across two different source files."
 
     dir_a = tmp_path / "a"
@@ -197,7 +202,34 @@ async def test_loader_content_hash_determinism(tmp_path: Path) -> None:
     doc_b = await loader.load(file_b)
 
     assert doc_a.content_hash == doc_b.content_hash
-    assert doc_a.id == doc_b.id
+    assert doc_a.id != doc_b.id
+
+
+def test_source_path_canonicalization_and_platform_normalization(tmp_path: Path) -> None:
+    """Verify source identity normalizes dot segments and follows platform case policies."""
+    sub = tmp_path / "Docs"
+    sub.mkdir()
+    target = sub / "Spec.txt"
+    target.write_text("Spec content", encoding="utf-8")
+
+    # Dot segments resolve to the same canonical source ID
+    dot_path = sub / ".." / "Docs" / "Spec.txt"
+    assert generate_document_id_for_source(target) == generate_document_id_for_source(dot_path)
+
+    # Case-insensitive (Windows) vs case-sensitive (POSIX) path normalization
+    mixed_path = tmp_path / "VirtualDocs" / "Spec.txt"
+    upper_variant = tmp_path / "VIRTUALDOCS" / "SPEC.TXT"
+    assert canonicalize_source_path(mixed_path, case_sensitive=False) == canonicalize_source_path(
+        upper_variant, case_sensitive=False
+    )
+    assert canonicalize_source_path(mixed_path, case_sensitive=True) != canonicalize_source_path(
+        upper_variant, case_sensitive=True
+    )
+
+    # Relative base_dir canonicalization
+    assert (
+        canonicalize_source_path(target, base_dir=tmp_path, case_sensitive=True) == "Docs/Spec.txt"
+    )
 
 
 @pytest.mark.asyncio

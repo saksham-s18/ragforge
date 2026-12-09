@@ -2,19 +2,22 @@
 
 from collections.abc import Generator
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 from fastapi import Request
 
+from ragforge.adapters.embeddings import FastEmbedProvider
 from ragforge.adapters.fusion import ReciprocalRankFusion
 from ragforge.adapters.lexical import BM25LexicalIndex
 from ragforge.adapters.rerankers import DeterministicReranker
+from ragforge.adapters.state import JsonFileIndexStateStore
 from ragforge.adapters.vector_stores import QdrantVectorStore
 from ragforge.api.app import create_app
 from ragforge.api.dependencies import (
     get_embedding_provider,
+    get_fallback_llm_provider,
     get_fusion,
     get_indexing_service,
     get_lexical_index,
@@ -22,11 +25,13 @@ from ragforge.api.dependencies import (
     get_rag_service,
     get_reranker,
     get_retrieval_service,
+    get_state_store,
     get_vector_store,
     reset_dependencies,
 )
 from ragforge.core.config import Settings
 from ragforge.domain.enums import SearchStrategy
+from ragforge.domain.exceptions import LLMConfigurationError, VectorDimensionMismatchError
 from ragforge.domain.models import Chunk, ChunkMetadata
 from ragforge.services.llm_router import LLMRouter
 from ragforge.services.rag import RAGGenerationService
@@ -519,3 +524,122 @@ def test_dependency_overrides_respected_by_composite_services() -> None:
 
     indexing = get_indexing_service(request=req)
     assert indexing._vector_store is mock_store
+
+
+def test_get_vector_store_uses_fastembed_dimension_and_unwraps_secret() -> None:
+    """Verify API vector store resolves FastEmbed model dimension and unwraps SecretStr."""
+    settings = Settings(
+        embedding_provider="fastembed",
+        embedding_model="BAAI/bge-small-en-v1.5",
+        qdrant_api_key="qdrant-secret-api-key",
+        _env_file=None,
+    )
+    app = create_app(settings=settings)
+    req = Request(scope={"type": "http", "app": app})
+
+    with patch("ragforge.adapters.embeddings.fastembed.TextEmbedding", return_value=MagicMock()):
+        store = get_vector_store(request=req)
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store.dimension == 384
+    assert store._api_key == "qdrant-secret-api-key"
+    assert isinstance(app.state.embedding_provider, FastEmbedProvider)
+
+
+def test_get_vector_store_rejects_explicit_fastembed_dimension_mismatch() -> None:
+    """Verify explicit qdrant_vector_dimension mismatch with FastEmbed fails fast in API wiring."""
+    settings = Settings(
+        embedding_provider="fastembed",
+        embedding_model="BAAI/bge-small-en-v1.5",
+        qdrant_vector_dimension=64,
+        _env_file=None,
+    )
+    app = create_app(settings=settings)
+    req = Request(scope={"type": "http", "app": app})
+
+    with patch("ragforge.adapters.embeddings.fastembed.TextEmbedding", return_value=MagicMock()):
+        with pytest.raises(VectorDimensionMismatchError, match="does not match FastEmbed model"):
+            get_vector_store(request=req)
+
+
+def test_llm_dependencies_unwrap_secrets_and_ignore_empty_fallback_key() -> None:
+    """Verify LLM dependency providers unwrap SecretStr and treat empty fallback keys as unset."""
+    settings = Settings(
+        groq_api_key="gsk_primary_secret_key",
+        llm_fallback_provider="openai",
+        openai_api_key="",
+        _env_file=None,
+    )
+    app = create_app(settings=settings)
+    req = Request(scope={"type": "http", "app": app})
+
+    primary = get_primary_llm_provider(request=req)
+    assert primary._api_key == "gsk_primary_secret_key"  # type: ignore[attr-defined]
+    assert get_fallback_llm_provider(request=req) is None
+
+
+def test_get_retrieval_service_wires_default_search_strategy() -> None:
+    """Verify get_retrieval_service wires configured default_search_strategy."""
+    settings = Settings(
+        hybrid_enabled=True,
+        default_search_strategy=SearchStrategy.HYBRID,
+        _env_file=None,
+    )
+    app = create_app(settings=settings)
+    req = Request(scope={"type": "http", "app": app})
+
+    retrieval = get_retrieval_service(request=req)
+    assert retrieval._default_search_strategy == SearchStrategy.HYBRID
+
+
+def test_get_indexing_service_wires_persistent_state_store_and_batch_size(tmp_path: Path) -> None:
+    """Verify API get_indexing_service wires JsonFileIndexStateStore and batch_size like CLI."""
+    state_path = tmp_path / "api_state.json"
+    settings = Settings(
+        embedding_provider="fastembed",
+        indexing_batch_size=16,
+        index_state_file=str(state_path),
+        _env_file=None,
+    )
+    app = create_app(settings=settings)
+    req = Request(scope={"type": "http", "app": app})
+
+    with patch("ragforge.adapters.embeddings.fastembed.TextEmbedding", return_value=MagicMock()):
+        indexing = get_indexing_service(request=req)
+
+    assert isinstance(indexing._state_store, JsonFileIndexStateStore)
+    assert indexing._state_store.file_path == state_path.resolve()
+    assert isinstance(indexing._embedding_provider, FastEmbedProvider)
+    assert indexing._embedding_provider.batch_size == 16
+    assert get_state_store(request=req) is indexing._state_store
+
+
+def test_invalid_llm_and_reranker_providers_fail_explicitly() -> None:
+    """Verify unsupported LLM and reranker provider names fail instead of falling back."""
+    bad_primary = Settings(llm_provider="unknown_llm", groq_api_key="gsk_123", _env_file=None)
+    with pytest.raises(LLMConfigurationError, match="Unsupported primary LLM provider"):
+        get_primary_llm_provider(bad_primary)
+
+    bad_fallback = Settings(
+        llm_fallback_provider="unknown_fallback",
+        groq_api_key="gsk_123",
+        _env_file=None,
+    )
+    with pytest.raises(LLMConfigurationError, match="Unsupported fallback LLM provider"):
+        get_fallback_llm_provider(bad_fallback)
+
+    bad_reranker = Settings(
+        reranking_enabled=True,
+        reranker_provider="unknown_reranker",
+        _env_file=None,
+    )
+    with pytest.raises(ValueError, match="Unsupported reranker provider"):
+        get_reranker(bad_reranker)
+
+    bad_embedding = Settings.model_construct(
+        embedding_provider="unknown_embedder",
+        llm_provider="groq",
+        groq_api_key="gsk_123",
+    )
+    with pytest.raises(ValueError, match="Unsupported embedding provider"):
+        get_embedding_provider(bad_embedding)

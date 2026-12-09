@@ -7,6 +7,7 @@ import pytest
 
 from ragforge.adapters.embeddings.fastembed import FastEmbedProvider
 from ragforge.adapters.vector_stores.in_memory import InMemoryVectorStore
+from ragforge.core.config import Settings, resolve_vector_dimension
 from ragforge.domain.exceptions import (
     EmbeddingError,
     EmbeddingModelNotFoundError,
@@ -250,3 +251,44 @@ async def test_fastembed_vector_dimension_mismatch_with_store() -> None:
 
     with pytest.raises(VectorDimensionMismatchError, match="dimension 384 does not match"):
         await service.index_chunks([chunk])
+
+
+def test_fastembed_resolve_vector_dimension() -> None:
+    """Verify resolve_vector_dimension uses FastEmbed model dimension and rejects mismatches."""
+    mock_model = DummyMockModel(dim=384)
+    provider = FastEmbedProvider(model=mock_model, dimension=384)
+
+    settings_unset = Settings(embedding_provider="fastembed", _env_file=None)
+    assert resolve_vector_dimension(settings_unset, provider) == 384
+
+    settings_matching = Settings(
+        embedding_provider="fastembed",
+        qdrant_vector_dimension=384,
+        _env_file=None,
+    )
+    assert resolve_vector_dimension(settings_matching, provider) == 384
+
+    settings_mismatch = Settings(
+        embedding_provider="fastembed",
+        qdrant_vector_dimension=64,
+        _env_file=None,
+    )
+    with pytest.raises(VectorDimensionMismatchError, match="does not match FastEmbed model"):
+        resolve_vector_dimension(settings_mismatch, provider)
+
+
+def test_fastembed_unrecognized_model_unknown_dimension_fails_explicitly() -> None:
+    """Verify unrecognized models without verifiable dimension fail instead of defaulting to 384."""
+    untyped_model = MagicMock()
+    untyped_model.dim = None
+    untyped_model.embedding_size = None
+
+    with patch(
+        "ragforge.adapters.embeddings.fastembed.TextEmbedding.list_supported_models",
+        return_value=[],
+    ):
+        with pytest.raises(EmbeddingError, match="Unable to determine vector dimension"):
+            FastEmbedProvider(
+                model_name="org/completely-unknown-model",
+                model=untyped_model,
+            )

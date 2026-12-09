@@ -3,12 +3,15 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
 
+from ragforge.api.errors import map_domain_exception
 from ragforge.api.routes.health import router as health_router
 from ragforge.api.routes.query import router as query_router
 from ragforge.core.config import Settings, get_settings
 from ragforge.core.logging import setup_logging
+from ragforge.domain.exceptions import RAGForgeError
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     if settings is not None:
         app.dependency_overrides[get_settings] = lambda: app_settings
+
+    @app.exception_handler(RAGForgeError)
+    async def handle_ragforge_error(_request: Request, exc: RAGForgeError) -> JSONResponse:
+        status_code, detail = map_domain_exception(exc)
+        logger.error(
+            "Domain error handled at API boundary (%s, status=%d): %s",
+            type(exc).__name__,
+            status_code,
+            exc,
+        )
+        return JSONResponse(status_code=status_code, content={"detail": detail})
+
+    @app.exception_handler(ValueError)
+    async def handle_value_error(_request: Request, exc: ValueError) -> JSONResponse:
+        logger.error("Unhandled configuration/validation error at API boundary: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Invalid server configuration or request parameter."},
+        )
 
     # Register routes
     app.include_router(health_router)

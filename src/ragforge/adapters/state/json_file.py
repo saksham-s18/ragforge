@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from ragforge.domain.exceptions import CorruptPersistenceError
 from ragforge.domain.models import DocumentIndexRecord
 from ragforge.ports.state import BaseIndexStateStore
 
@@ -32,18 +33,31 @@ class JsonFileIndexStateStore(BaseIndexStateStore):
                 content = self.file_path.read_text(encoding="utf-8").strip()
                 if content:
                     data = json.loads(content)
-                    if isinstance(data, dict):
-                        self._records = {
-                            path: DocumentIndexRecord.model_validate(rec)
-                            for path, rec in data.items()
-                        }
+                    if not isinstance(data, dict):
+                        raise ValueError(
+                            f"Expected top-level JSON object in '{self.file_path}', "
+                            f"got {type(data).__name__}"
+                        )
+                    records: dict[str, DocumentIndexRecord] = {}
+                    for path, rec in data.items():
+                        if not isinstance(path, str):
+                            raise ValueError(
+                                f"Expected string key in '{self.file_path}', "
+                                f"got {type(path).__name__}"
+                            )
+                        records[path] = DocumentIndexRecord.model_validate(rec)
+                    self._records = records
+                else:
+                    self._records = {}
             except Exception as exc:
-                logger.warning(
-                    "Failed to read index state from '%s': %s. Initializing empty state.",
+                logger.error(
+                    "Corrupt or unreadable index state file '%s': %s. Original file preserved.",
                     self.file_path,
                     exc,
                 )
-                self._records = {}
+                raise CorruptPersistenceError(
+                    f"Failed to load corrupt index state from '{self.file_path}': {exc}"
+                ) from exc
 
         self._loaded = True
 
@@ -63,14 +77,28 @@ class JsonFileIndexStateStore(BaseIndexStateStore):
         try:
             temp_file.write(json_text)
             temp_file.flush()
+            os.fsync(temp_file.fileno())
             temp_file.close()
             os.replace(temp_file.name, self.file_path)
         except Exception:
+            if not temp_file.closed:
+                try:
+                    temp_file.close()
+                except OSError:
+                    pass
             if os.path.exists(temp_file.name):
                 try:
                     os.remove(temp_file.name)
                 except OSError:
                     pass
+            raise
+
+    def _save_with_rollback(self, previous_records: dict[str, DocumentIndexRecord]) -> None:
+        """Persist state to disk and restore in-memory snapshot if disk write fails."""
+        try:
+            self._save_to_disk()
+        except Exception:
+            self._records = previous_records
             raise
 
     def count(self) -> int:
@@ -86,15 +114,17 @@ class JsonFileIndexStateStore(BaseIndexStateStore):
     async def set(self, record: DocumentIndexRecord) -> None:
         """Store or update the indexing record for a file path and persist."""
         self._ensure_loaded()
+        previous_records = dict(self._records)
         self._records[record.file_path] = record
-        self._save_to_disk()
+        self._save_with_rollback(previous_records)
 
     async def delete(self, file_path: str) -> bool:
         """Remove the indexing record for a file path and persist. Returns True if removed."""
         self._ensure_loaded()
         if file_path in self._records:
+            previous_records = dict(self._records)
             del self._records[file_path]
-            self._save_to_disk()
+            self._save_with_rollback(previous_records)
             return True
         return False
 
@@ -106,5 +136,6 @@ class JsonFileIndexStateStore(BaseIndexStateStore):
     async def clear(self) -> None:
         """Clear all indexing state records and persist empty state."""
         self._ensure_loaded()
+        previous_records = dict(self._records)
         self._records.clear()
-        self._save_to_disk()
+        self._save_with_rollback(previous_records)

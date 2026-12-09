@@ -2,6 +2,7 @@ import hashlib
 import math
 import re
 from collections.abc import Sequence
+from typing import Any
 
 from ragforge.ports.embeddings import BaseEmbeddingProvider
 
@@ -20,14 +21,36 @@ class DeterministicEmbeddingProvider(BaseEmbeddingProvider):
         the same BaseEmbeddingProvider port.
     """
 
+    PROVIDER_VERSION = 1
+
     def __init__(self, dimension: int = 64) -> None:
         if dimension <= 0:
             raise ValueError(f"Embedding dimension must be greater than 0, got {dimension}")
-        self.dimension = dimension
+        self._dimension = dimension
+
+    @property
+    def dimension(self) -> int:
+        """Return the configured vector dimensionality produced by this provider."""
+        return self._dimension
+
+    def fingerprint_payload(self) -> dict[str, Any]:
+        """Return deterministic provider identity, version, and dimension metadata."""
+        payload: dict[str, Any] = {
+            "provider": f"{type(self).__module__}.{type(self).__qualname__}",
+            "version": self.PROVIDER_VERSION,
+            "dimension": self._dimension,
+        }
+        model_name = getattr(self, "model_name", None)
+        if model_name is not None:
+            payload["model_name"] = model_name
+        model_version = getattr(self, "model_version", None)
+        if model_version is not None:
+            payload["model_version"] = model_version
+        return payload
 
     def _embed_single(self, text: str) -> list[float]:
         """Compute a deterministic, L2-normalized dense vector for a single text."""
-        vec = [0.0] * self.dimension
+        vec = [0.0] * self._dimension
         clean_text = text.strip()
         if not clean_text:
             return vec
@@ -39,7 +62,7 @@ class DeterministicEmbeddingProvider(BaseEmbeddingProvider):
         for token in tokens:
             # Word-level feature hashing
             digest = hashlib.sha256(token.encode("utf-8")).digest()
-            idx = int.from_bytes(digest[:4], "big") % self.dimension
+            idx = int.from_bytes(digest[:4], "big") % self._dimension
             sign = 1.0 if (digest[4] % 2 == 0) else -1.0
             vec[idx] += sign
 
@@ -48,7 +71,7 @@ class DeterministicEmbeddingProvider(BaseEmbeddingProvider):
                 for i in range(len(token) - 2):
                     ngram = token[i : i + 3]
                     ngram_digest = hashlib.md5(ngram.encode("utf-8")).digest()
-                    ngram_idx = int.from_bytes(ngram_digest[:4], "big") % self.dimension
+                    ngram_idx = int.from_bytes(ngram_digest[:4], "big") % self._dimension
                     ngram_sign = 1.0 if (ngram_digest[4] % 2 == 0) else -1.0
                     vec[ngram_idx] += 0.5 * ngram_sign
 

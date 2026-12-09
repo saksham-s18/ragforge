@@ -17,10 +17,13 @@ from ragforge.adapters.llm import (
     OpenAILLMProvider,
 )
 from ragforge.adapters.loaders import (
+    DOCUMENT_IDENTITY_VERSION,
     BaseFileLoader,
     MarkdownDocumentLoader,
     TextDocumentLoader,
+    canonicalize_source_path,
     generate_document_id,
+    generate_document_id_for_source,
 )
 from ragforge.adapters.rerankers import DeterministicReranker
 from ragforge.adapters.state import (
@@ -37,6 +40,7 @@ __all__ = [
     "BaseFileLoader",
     "DEFAULT_GROQ_MODEL",
     "DEFAULT_OPENAI_MODEL",
+    "DOCUMENT_IDENTITY_VERSION",
     "DeterministicChunker",
     "DeterministicEmbeddingProvider",
     "DeterministicReranker",
@@ -51,5 +55,7 @@ __all__ = [
     "ReciprocalRankFusion",
     "TextDocumentLoader",
     "approximate_token_count",
+    "canonicalize_source_path",
     "generate_document_id",
+    "generate_document_id_for_source",
 ]

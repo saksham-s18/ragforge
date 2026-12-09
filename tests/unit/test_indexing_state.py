@@ -5,6 +5,7 @@ import pytest
 
 from ragforge.adapters.state.in_memory import InMemoryIndexStateStore
 from ragforge.adapters.state.json_file import JsonFileIndexStateStore
+from ragforge.domain.exceptions import CorruptPersistenceError
 from ragforge.domain.models import DocumentIndexRecord
 
 
@@ -102,19 +103,90 @@ async def test_json_file_state_store_persistence(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_json_file_state_store_corrupt_file_handling(tmp_path: Path) -> None:
-    """Verify corrupt or empty JSON file initializes empty state gracefully."""
+    """Verify corrupt state files raise CorruptPersistenceError and preserve original bytes."""
     state_file = tmp_path / "corrupt_state.json"
-    state_file.write_text("{ not valid json !!! }", encoding="utf-8")
+    raw_corrupt = "{ not valid json !!! }"
+    state_file.write_text(raw_corrupt, encoding="utf-8")
 
     store = JsonFileIndexStateStore(file_path=state_file)
-    assert store.count() == 0
-    assert await store.get("/any/path.txt") is None
+    with pytest.raises(CorruptPersistenceError):
+        store.count()
+    with pytest.raises(CorruptPersistenceError):
+        await store.get("/any/path.txt")
+    # Attempting set() must not silently overwrite corrupt disk state
+    with pytest.raises(CorruptPersistenceError):
+        await store.set(_make_record(str(tmp_path / "new.txt"), "hash_new"))
+    assert state_file.read_text(encoding="utf-8") == raw_corrupt
 
-    # Setting a record recovers and writes valid JSON
+    # Invalid top-level schema and invalid record payload also raise without overwriting
+    bad_top = tmp_path / "bad_top.json"
+    bad_top_raw = '["not", "a", "dict"]'
+    bad_top.write_text(bad_top_raw, encoding="utf-8")
+    with pytest.raises(CorruptPersistenceError):
+        await JsonFileIndexStateStore(file_path=bad_top).get_all()
+    assert bad_top.read_text(encoding="utf-8") == bad_top_raw
+
+    bad_rec = tmp_path / "bad_rec.json"
+    bad_rec_raw = '{"/a.txt": {"document_id": "invalid-uuid"}}'
+    bad_rec.write_text(bad_rec_raw, encoding="utf-8")
+    with pytest.raises(CorruptPersistenceError):
+        await JsonFileIndexStateStore(file_path=bad_rec).get_all()
+    assert bad_rec.read_text(encoding="utf-8") == bad_rec_raw
+
+    # Empty / whitespace file still loads cleanly as empty state and accepts new writes
+    empty_file = tmp_path / "empty_state.json"
+    empty_file.write_text("  \n ", encoding="utf-8")
+    empty_store = JsonFileIndexStateStore(file_path=empty_file)
+    assert empty_store.count() == 0
     rec = _make_record(str(tmp_path / "recovered.txt"), "hash_rec")
-    await store.set(rec)
-    assert store.count() == 1
+    await empty_store.set(rec)
+    assert JsonFileIndexStateStore(file_path=empty_file).count() == 1
 
-    reloaded = JsonFileIndexStateStore(file_path=state_file)
-    assert reloaded.count() == 1
-    assert await reloaded.get(str(tmp_path / "recovered.txt")) is not None
+
+@pytest.mark.asyncio
+async def test_json_file_state_store_write_failure_rolls_back_in_memory_and_preserves_disk(
+    tmp_path: Path,
+) -> None:
+    """Verify failed set/delete/clear restores self._records and leaves disk bytes untouched."""
+    from unittest.mock import patch
+
+    state_file = tmp_path / "rollback_state.json"
+    store = JsonFileIndexStateStore(file_path=state_file)
+    rec1 = _make_record(str(tmp_path / "doc1.txt"), "hash_1")
+    rec2 = _make_record(str(tmp_path / "doc2.txt"), "hash_2")
+    await store.set(rec1)
+    baseline_disk = state_file.read_text(encoding="utf-8")
+
+    # 1. Failed set()
+    with patch(
+        "ragforge.adapters.state.json_file.os.replace",
+        side_effect=OSError("Simulated disk full on set"),
+    ):
+        with pytest.raises(OSError, match="Simulated disk full on set"):
+            await store.set(rec2)
+    assert state_file.read_text(encoding="utf-8") == baseline_disk
+    assert store.count() == 1
+    assert await store.get(rec1.file_path) is not None
+    assert await store.get(rec2.file_path) is None
+
+    # 2. Failed delete()
+    with patch(
+        "ragforge.adapters.state.json_file.os.replace",
+        side_effect=OSError("Simulated disk full on delete"),
+    ):
+        with pytest.raises(OSError, match="Simulated disk full on delete"):
+            await store.delete(rec1.file_path)
+    assert state_file.read_text(encoding="utf-8") == baseline_disk
+    assert store.count() == 1
+    assert await store.get(rec1.file_path) is not None
+
+    # 3. Failed clear()
+    with patch(
+        "ragforge.adapters.state.json_file.os.replace",
+        side_effect=OSError("Simulated disk full on clear"),
+    ):
+        with pytest.raises(OSError, match="Simulated disk full on clear"):
+            await store.clear()
+    assert state_file.read_text(encoding="utf-8") == baseline_disk
+    assert store.count() == 1
+    assert await store.get(rec1.file_path) is not None

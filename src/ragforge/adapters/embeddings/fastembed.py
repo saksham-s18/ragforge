@@ -83,7 +83,7 @@ class FastEmbedProvider(BaseEmbeddingProvider):
         self._dimension = dimension or self._resolve_dimension()
 
     def _resolve_dimension(self) -> int:
-        """Resolve vector dimensionality from model metadata or known defaults."""
+        """Resolve verified vector dimensionality from model metadata or fail explicitly."""
         if self.model_name in KNOWN_MODEL_DIMENSIONS:
             return KNOWN_MODEL_DIMENSIONS[self.model_name]
 
@@ -91,12 +91,29 @@ class FastEmbedProvider(BaseEmbeddingProvider):
             supported = TextEmbedding.list_supported_models()
             for entry in supported:
                 if entry.get("model") == self.model_name and "dim" in entry:
-                    return int(entry["dim"])
+                    raw_supported_dim = entry["dim"]
+                    if (
+                        isinstance(raw_supported_dim, int)
+                        and not isinstance(raw_supported_dim, bool)
+                        and raw_supported_dim > 0
+                    ):
+                        return raw_supported_dim
         except Exception:
             pass
 
-        # Fallback to default 384
-        return 384
+        for attr in ("dim", "embedding_size"):
+            candidate_dim = getattr(self._model, attr, None)
+            if (
+                isinstance(candidate_dim, int)
+                and not isinstance(candidate_dim, bool)
+                and candidate_dim > 0
+            ):
+                return candidate_dim
+
+        raise EmbeddingError(
+            f"Unable to determine vector dimension for unrecognized FastEmbed model "
+            f"'{self.model_name}'. Supply a supported model or an explicit positive dimension."
+        )
 
     @property
     def dimension(self) -> int:

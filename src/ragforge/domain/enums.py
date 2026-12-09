@@ -34,3 +34,4 @@ class IndexingStatus(StrEnum):
     UPDATED = "updated"
     SKIPPED = "skipped"
     FAILED = "failed"
+    PRUNED = "pruned"

@@ -143,3 +143,15 @@ class EvaluationError(RAGForgeError):
 
 class DatasetValidationError(EvaluationError):
     """Raised when an evaluation dataset fails validation or parsing."""
+
+
+class ConfigurationError(RAGForgeError, ValueError):
+    """Raised when application/provider configuration is invalid or unsupported."""
+
+
+class PersistenceError(RAGForgeError):
+    """Base exception for local persistence and state-storage errors."""
+
+
+class CorruptPersistenceError(PersistenceError, ValueError):
+    """Raised when persisted index or state data is corrupt or has unsupported schema."""

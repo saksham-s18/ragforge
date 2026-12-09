@@ -10,3 +10,11 @@ class BaseDocumentLoader(ABC):
     @abstractmethod
     async def load(self, source: Any, **kwargs: Any) -> Document:
         """Parse source content into a domain Document."""
+
+    def fingerprint_payload(self) -> dict[str, Any] | None:
+        """Return stable JSON-serializable metadata affecting loaded Document output.
+
+        Custom loaders should override this method to report module/type, version,
+        and parsing options. Returning ``None`` disables incremental skip safely.
+        """
+        return None
