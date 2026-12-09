@@ -1916,10 +1916,18 @@ async def test_pruning_skips_on_indexing_failure_disappeared_file_and_permission
 
     # 3. PermissionError probing a tracked file aborts pruning without deleting records
     real_stat = os.stat
+    gone_targets = {
+        os.path.normcase(os.path.abspath(os.fspath(gone))),
+        os.path.normcase(os.fspath(gone.resolve())),
+    }
 
     def perm_denied_stat(path: object, *args: object, **kwargs: object) -> object:
-        if Path(str(path)).resolve() == gone.resolve():
-            raise PermissionError("Access denied reading file metadata")
+        if isinstance(path, (str, os.PathLike)):
+            candidate = os.fspath(path)
+            if isinstance(candidate, str) and (
+                os.path.normcase(os.path.abspath(candidate)) in gone_targets
+            ):
+                raise PermissionError("Access denied reading file metadata")
         return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(os, "stat", perm_denied_stat)
@@ -2608,10 +2616,18 @@ async def test_directory_symlinks_cycles_external_and_top_level_permission_error
 
     # 1. Top-level PermissionError raises IngestionError, NOT DocumentNotFoundError
     real_stat = os.stat
+    root_targets = {
+        os.path.normcase(os.path.abspath(os.fspath(root_dir))),
+        os.path.normcase(os.fspath(root_dir.resolve())),
+    }
 
     def deny_root_stat(p: object, *args: object, **kwargs: object) -> object:
-        if Path(str(p)).resolve() == root_dir.resolve():
-            raise PermissionError("Access denied on root directory")
+        if isinstance(p, (str, os.PathLike)):
+            candidate = os.fspath(p)
+            if isinstance(candidate, str) and (
+                os.path.normcase(os.path.abspath(candidate)) in root_targets
+            ):
+                raise PermissionError("Access denied on root directory")
         return real_stat(p, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(os, "stat", deny_root_stat)
