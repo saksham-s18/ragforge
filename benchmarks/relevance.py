@@ -19,7 +19,6 @@ with human judgments would be needed for the latter (see docs).
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 
@@ -469,15 +468,6 @@ def reciprocal_rank(ranked: list[str], judgments: dict[str, int], *, min_grade: 
         if judgments.get(path, 0) >= min_grade:
             return 1.0 / i
     return 0.0
-
-
-def ndcg_at_k(ranked: list[str], judgments: dict[str, int], k: int) -> float:
-    def dcg(grades: list[int]) -> float:
-        return float(sum((2.0**g - 1) / math.log2(i + 2) for i, g in enumerate(grades)))
-
-    actual = dcg([judgments.get(p, 0) for p in ranked[:k]])
-    ideal = dcg(sorted(judgments.values(), reverse=True)[:k])
-    return actual / ideal if ideal else 0.0
 
 
 def dedupe_documents(source_paths: list[str]) -> list[str]:

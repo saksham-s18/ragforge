@@ -580,12 +580,30 @@ class EvaluationCase(BaseModel):
     expected_facts: list[str] = Field(default_factory=list)
     expected_sources: list[str] = Field(default_factory=list)
     expected_chunks: list[str] = Field(default_factory=list)
+    relevance: dict[str, int] = Field(
+        default_factory=dict,
+        description="Graded judgments: document source path -> 0 (irrelevant) to 3 (best).",
+    )
+    relevant_passages: list[str] = Field(
+        default_factory=list, description="Verbatim excerpts of the corpus that answer it."
+    )
+    answerable: bool = Field(
+        default=True, description="False when the corpus deliberately holds no answer."
+    )
+    category: str | None = None
+    difficulty: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def judgments(self) -> dict[str, int]:
+        """Graded judgments; plain ``expected_sources`` count as grade 1."""
+        return dict(self.relevance) or dict.fromkeys(self.expected_sources, 1)
 
     @model_validator(mode="before")
     @classmethod
     def _normalize_case_input(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            data = dict(data)  # the caller's object stays as it is
             # Normalize sources/documents (supports expected_source, expected_document)
             raw_sources = data.get("expected_sources") or data.get("expected_documents") or []
             if isinstance(raw_sources, str):
@@ -639,7 +657,14 @@ class EvaluationDataset(BaseModel):
     """Collection of evaluation cases for benchmark execution."""
 
     name: str = "default"
+    version: str = "0"
+    split: str | None = Field(
+        default=None, description="'dev' for tuning, 'test' for held-out confirmation."
+    )
     description: str | None = None
+    corpus: str | None = Field(
+        default=None, description="Corpus file (JSON Lines), relative to the dataset file."
+    )
     cases: list[EvaluationCase] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 

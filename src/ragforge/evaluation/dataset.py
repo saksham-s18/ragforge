@@ -38,10 +38,13 @@ def validate_evaluation_dataset(dataset: EvaluationDataset) -> None:
                 f"Evaluation case #{idx} (id='{case.id}') has an empty question."
             )
 
-        if not case.expected_chunks and not case.expected_sources:
+        if case.answerable and not (
+            case.expected_chunks or case.expected_sources or case.relevance
+        ):
             logger.warning(
-                "Evaluation case #{idx} (id='%s') has neither expected_chunks nor "
+                "Evaluation case #%d (id='%s') has neither expected_chunks nor "
                 "expected_sources; retrieval relevance cannot be scored positively.",
+                idx,
                 case.id,
             )
 

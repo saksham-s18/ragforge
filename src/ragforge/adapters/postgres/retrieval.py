@@ -1,7 +1,7 @@
 """PostgreSQL-authoritative tenant retrieval boundary (scope, validation, full-text)."""
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -240,6 +240,18 @@ class PostgresTenantChunkAuthority(BaseTenantChunkAuthority):
             # Counts only: never log identifiers or content of rejected candidates.
             logger.debug("Authority dropped %d non-servable retrieval candidate(s).", dropped)
         return authorized
+
+    async def servable_documents(self, scope: TenantScope, paths: Iterable[str]) -> set[str]:
+        """Those of ``paths`` with at least one chunk that ``scope`` serves right now."""
+        served = _servable_chunks(scope).with_only_columns(DocumentORM.canonical_source_path)
+        wanted = DocumentORM.canonical_source_path.in_(sorted(paths))
+        try:
+            async with self._uow_factory() as uow:
+                found = set((await uow.session.scalars(served.where(wanted).distinct())).all())
+                await uow.commit()
+        except Exception as exc:
+            raise translate_postgres_error(exc, operation="retrieval.served") from exc
+        return found
 
     async def lexical_search(
         self,

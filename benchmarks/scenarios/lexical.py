@@ -33,7 +33,6 @@ from benchmarks.dataset import SyntheticDocument
 from benchmarks.relevance import (
     build_dataset,
     dedupe_documents,
-    ndcg_at_k,
     recall_at_k,
     reciprocal_rank,
 )
@@ -80,6 +79,7 @@ async def run(ctx: BenchContext) -> None:
     from ragforge.adapters.postgres import PostgresUnitOfWork, create_session_factory
     from ragforge.adapters.postgres.retrieval import PostgresTenantChunkAuthority
     from ragforge.domain.models import TenantContext
+    from ragforge.evaluation.metrics import ndcg_at_k
 
     top_k = ctx.int_param("top_k", 10)
     reps = ctx.int_param("latency_repetitions", 5)
