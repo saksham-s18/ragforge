@@ -1,0 +1,16 @@
+# Scrape configuration for RAGForge. Replace the target with every API container (rate limits
+# and request metrics are per process). The token is the secret metrics_token.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+rule_files: ["alerts.yml"]
+alerting:
+  alertmanagers: [] # CHANGE-ME: without one, alerts are visible in Prometheus only
+scrape_configs:
+  - job_name: ragforge-api
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/metrics_token
+    static_configs:
+      - targets: ["127.0.0.1:8000"]

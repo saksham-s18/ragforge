@@ -1,0 +1,134 @@
+# RAGForge application roles for one Docker host. PostgreSQL, Qdrant and Kafka are external
+# (managed, or run separately): this file deliberately contains no data service, so that
+# updating or removing the application can never touch data.
+#
+#   export RAGFORGE_IMAGE=registry.example/ragforge@sha256:...   # always a digest
+#   export RAGFORGE_ENV_FILE=./production.env                    # non-secret settings
+#   export RAGFORGE_SECRETS=./secrets                            # one file per secret
+#   docker compose -f deploy/compose.production.yml run --rm migrate
+#   docker compose -f deploy/compose.production.yml up -d --wait
+#
+# See docs/deployment.md.
+name: ragforge-production
+
+x-app: &app
+  image: ${RAGFORGE_IMAGE:?set RAGFORGE_IMAGE to an image digest}
+  env_file: ["${RAGFORGE_ENV_FILE:?set RAGFORGE_ENV_FILE}"]
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+x-worker: &worker
+  <<: *app
+  # The loop finishes the event it is processing, then exits.
+  stop_grace_period: 90s
+  healthcheck:
+    # The worker touches this file on every loop iteration (see core/heartbeat.py).
+    test: ["CMD-SHELL", "test -n \"$$(find /tmp/heartbeat -mmin -3)\""]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 60s
+
+services:
+  # One-shot. Never started by 'up': a schema change is an explicit deployment step.
+  migrate:
+    <<: *app
+    profiles: ["migrate"]
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      RAGFORGE_SECRETS_DIR: /run/secrets
+    secrets:
+      - { source: migrator_database_url, target: RAGFORGE_DATABASE_URL }
+    mem_limit: 256m
+
+  api:
+    <<: *app
+    environment:
+      RAGFORGE_SECRETS_DIR: /run/secrets
+      # The reverse proxy in front of this port; its X-Forwarded-For is trusted.
+      FORWARDED_ALLOW_IPS: ${RAGFORGE_TRUSTED_PROXIES:-127.0.0.1}
+    secrets:
+      - { source: database_url, target: RAGFORGE_DATABASE_URL }
+      - { source: qdrant_api_key, target: RAGFORGE_QDRANT_API_KEY }
+      - { source: llm_api_key, target: "${RAGFORGE_LLM_KEY_NAME:-GROQ_API_KEY}" }
+      - { source: metrics_token, target: RAGFORGE_METRICS_TOKEN }
+    # Loopback only: TLS termination and the public port belong to the reverse proxy.
+    ports: ["127.0.0.1:${RAGFORGE_API_PORT:-8000}:8000"]
+    stop_grace_period: 35s
+    healthcheck:
+      # Liveness. Readiness (/health/ready) is for the load balancer: restarting the API
+      # does not repair an unreachable database.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_limit: ${RAGFORGE_API_MEMORY:-1g}
+    cpus: ${RAGFORGE_API_CPUS:-2}
+
+  publisher:
+    <<: *worker
+    command: ["ragforge", "worker", "outbox"]
+    environment:
+      RAGFORGE_SECRETS_DIR: /run/secrets
+      RAGFORGE_WORKER_HEARTBEAT_FILE: /tmp/heartbeat
+    secrets:
+      - { source: database_url, target: RAGFORGE_DATABASE_URL }
+      - { source: kafka_password, target: RAGFORGE_KAFKA_SASL_PASSWORD }
+    mem_limit: ${RAGFORGE_PUBLISHER_MEMORY:-256m}
+    cpus: ${RAGFORGE_PUBLISHER_CPUS:-0.5}
+
+  indexer:
+    <<: *worker
+    command: ["ragforge", "worker", "indexing"]
+    environment:
+      RAGFORGE_SECRETS_DIR: /run/secrets
+      RAGFORGE_WORKER_HEARTBEAT_FILE: /tmp/heartbeat
+    secrets:
+      - { source: database_url, target: RAGFORGE_DATABASE_URL }
+      - { source: qdrant_api_key, target: RAGFORGE_QDRANT_API_KEY }
+      - { source: kafka_password, target: RAGFORGE_KAFKA_SASL_PASSWORD }
+    deploy:
+      replicas: ${RAGFORGE_INDEXERS:-2}
+    mem_limit: ${RAGFORGE_INDEXER_MEMORY:-1g}
+    cpus: ${RAGFORGE_INDEXER_CPUS:-2}
+
+  # Operator commands with the application's own (non-owner) credentials:
+  #   docker compose -f deploy/compose.production.yml run --rm ops ragforge ops status
+  # Commands that delete data ('ragforge ops purge') need the owner role: run them in
+  # the 'migrate' service instead.
+  ops:
+    <<: *app
+    profiles: ["ops"]
+    restart: "no"
+    command: ["ragforge", "ops", "status"]
+    environment:
+      RAGFORGE_SECRETS_DIR: /run/secrets
+    secrets:
+      - { source: database_url, target: RAGFORGE_DATABASE_URL }
+      - { source: qdrant_api_key, target: RAGFORGE_QDRANT_API_KEY }
+      - { source: kafka_password, target: RAGFORGE_KAFKA_SASL_PASSWORD }
+      - { source: llm_api_key, target: "${RAGFORGE_LLM_KEY_NAME:-GROQ_API_KEY}" }
+      - { source: metrics_token, target: RAGFORGE_METRICS_TOKEN }
+    mem_limit: ${RAGFORGE_OPS_MEMORY:-1g}
+
+secrets:
+  database_url: { file: "${RAGFORGE_SECRETS:?set RAGFORGE_SECRETS}/database_url" }
+  migrator_database_url: { file: "${RAGFORGE_SECRETS}/migrator_database_url" }
+  qdrant_api_key: { file: "${RAGFORGE_SECRETS}/qdrant_api_key" }
+  kafka_password: { file: "${RAGFORGE_SECRETS}/kafka_password" }
+  llm_api_key: { file: "${RAGFORGE_SECRETS}/llm_api_key" }
+  metrics_token: { file: "${RAGFORGE_SECRETS}/metrics_token" }

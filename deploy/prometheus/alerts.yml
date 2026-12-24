@@ -1,0 +1,89 @@
+# Alerts for RAGForge. "page" needs a person now, "ticket" within a working day. Every
+# runbook is a section of docs/operations.md.
+groups:
+  - name: ragforge-api
+    rules:
+      - alert: RagforgeApiDown
+        expr: up{job="ragforge-api"} == 0 or absent(up{job="ragforge-api"})
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: The API does not answer the metrics scrape
+          runbook: docs/operations.md#api-down
+      - alert: RagforgeServerErrors
+        expr: |
+          sum(rate(ragforge_http_requests_total{status=~"5.."}[5m]))
+            > 0.05 * sum(rate(ragforge_http_requests_total[5m]))
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: More than 5 % of requests fail with a server error
+          runbook: docs/operations.md#api-errors
+      - alert: RagforgeSlowQueries
+        expr: |
+          histogram_quantile(0.95, sum by (le) (
+            rate(ragforge_http_request_duration_seconds_bucket{route=~".*/query"}[10m]))) > 10
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: 95th percentile of answers above 10 s
+          runbook: docs/operations.md#slow-queries
+      - alert: RagforgeAuthFailures
+        expr: sum(increase(ragforge_api_auth_failures_total[10m])) > 100
+        labels: { severity: ticket }
+        annotations:
+          summary: Many failed authentications (expired client key, or guessing)
+          runbook: docs/operations.md#authentication-failures
+      - alert: RagforgeInconsistentRetrieval
+        expr: increase(ragforge_retrieval_consistency_failures_total[15m]) > 0
+        labels: { severity: ticket }
+        annotations:
+          summary: Queries failed because the serving generation kept changing
+          runbook: docs/operations.md#api-errors
+
+  - name: ragforge-pipeline
+    # These gauges come from PostgreSQL through any API process, so they also reveal dead
+    # publishers and workers: use max, not sum, over API processes.
+    rules:
+      - alert: RagforgeBacklogUnknown
+        expr: max(ragforge_backlog_scrape_success) == 0
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: The API cannot read the backlog from PostgreSQL
+          runbook: docs/operations.md#postgresql-down
+      - alert: RagforgePublishingStopped
+        expr: max(ragforge_outbox_oldest_pending_seconds) > 600
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: The oldest unpublished document change is older than 10 minutes
+          runbook: docs/operations.md#indexing-stopped
+      - alert: RagforgeIndexingStopped
+        expr: max(ragforge_jobs_oldest_unfinished_seconds) > 1800
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: A document has been waiting for indexing for more than 30 minutes
+          runbook: docs/operations.md#indexing-stopped
+      - alert: RagforgeDeadLetters
+        expr: max(ragforge_outbox_dead_letter) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: Documents could not be indexed
+          runbook: docs/operations.md#dead-letters
+      - alert: RagforgeFailedJobs
+        expr: max(ragforge_jobs_failed) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: Indexing jobs ended as failed
+          runbook: docs/operations.md#dead-letters
+      - alert: RagforgeMigrationOpen
+        expr: max(ragforge_migrations_open) > 0
+        for: 24h
+        labels: { severity: ticket }
+        annotations:
+          summary: An embedding migration has been open for a day
+          runbook: docs/operations.md#embedding-migrations

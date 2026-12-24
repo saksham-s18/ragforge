@@ -1,0 +1,117 @@
+# Overlay on ../compose.production.yml: disposable PostgreSQL, Qdrant and Kafka with TLS and
+# authentication, plus an LLM stub, so the production files run unchanged with verified TLS.
+# Driven by run.sh. All names belong to the compose project; nothing is published except the
+# API on loopback.
+
+x-tls-client: &tls-client
+  volumes: ["ca:/ca:ro"]
+
+services:
+  certs:
+    image: ${RAGFORGE_IMAGE}
+    profiles: ["setup"]
+    user: "0:0"
+    command: ["sh", "/certs.sh"]
+    volumes:
+      - ./rehearsal/certs.sh:/certs.sh:ro
+      - tls:/tls
+      - ca:/ca
+
+  postgres:
+    image: postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857
+    command:
+      - postgres
+      - -cssl=on
+      - -cssl_cert_file=/tls/postgres/cert.pem
+      - -cssl_key_file=/tls/postgres/key.pem
+      - -chba_file=/etc/pg_hba.conf
+      - -cshared_buffers=48MB
+      - -cmax_connections=60
+    environment:
+      POSTGRES_DB: ragforge
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_admin_password
+    secrets: ["pg_admin_password"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - tls:/tls:ro
+      - ./rehearsal/pg_hba.conf:/etc/pg_hba.conf:ro
+      - ./postgres/roles.sql:/roles.sql:ro
+      - backup:/backup
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U postgres -d ragforge"]
+      interval: 2s
+      retries: 30
+    mem_limit: 200m
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.0@sha256:057ee3a8da769fe7310dd3537b4dc7583bf87a95ce8ac43c0af5a46bc580d1fc
+    environment:
+      QDRANT__SERVICE__ENABLE_TLS: "true"
+      QDRANT__TLS__CERT: /tls/qdrant/cert.pem
+      QDRANT__TLS__KEY: /tls/qdrant/key.pem
+      QDRANT__SERVICE__API_KEY: ${REHEARSAL_QDRANT_KEY:?use run.sh}
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes: ["qdrantdata:/qdrant/storage", "tls:/tls:ro"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/6333"]
+      interval: 2s
+      retries: 30
+    mem_limit: 200m
+
+  kafka:
+    image: apache/kafka:3.9.0@sha256:fbc7d7c428e3755cf36518d4976596002477e4c052d1f80b5b9eafd06d0fff2f
+    environment:
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      KAFKA_HEAP_OPTS: -Xms192m -Xmx256m
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: SECURE://:9092,LOCAL://127.0.0.1:19092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: SECURE://kafka:9092,LOCAL://127.0.0.1:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: SECURE:SASL_SSL,LOCAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: LOCAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_LISTENER_NAME_SECURE_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        user_ragforge="${REHEARSAL_KAFKA_PASSWORD:?use run.sh}";
+      KAFKA_SSL_KEYSTORE_TYPE: PEM
+      KAFKA_SSL_KEYSTORE_LOCATION: /tls/kafka/keystore.pem
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes: ["kafkadata:/var/lib/kafka/data", "tls:/tls:ro"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
+      interval: 3s
+      retries: 40
+    mem_limit: 520m
+
+  llm:
+    image: ${RAGFORGE_IMAGE}
+    command: ["python", "/llm_stub.py"]
+    volumes: ["./rehearsal/llm_stub.py:/llm_stub.py:ro"]
+    mem_limit: 64m
+
+  migrate: *tls-client
+  api: *tls-client
+  publisher: *tls-client
+  indexer: *tls-client
+  ops:
+    volumes:
+      - ca:/ca:ro
+      - ./smoke_test.py:/tools/smoke_test.py:ro
+      - ./rehearsal/drill.py:/tools/drill.py:ro
+
+volumes:
+  ca:
+  tls:
+  pgdata:
+  qdrantdata:
+  kafkadata:
+  backup:
+
+secrets:
+  pg_admin_password: { file: "${RAGFORGE_SECRETS}/pg_admin_password" }
