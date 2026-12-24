@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from typing import Any, Literal
 
@@ -5,7 +6,7 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator, model_vali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ragforge.domain.enums import SearchStrategy
-from ragforge.domain.exceptions import VectorDimensionMismatchError
+from ragforge.domain.exceptions import ConfigurationError, VectorDimensionMismatchError
 from ragforge.ports.embeddings import BaseEmbeddingProvider
 
 
@@ -33,20 +34,68 @@ class Settings(BaseSettings):
     )
 
     # Core Application Settings
-    app_name: str = "ragforge"
-    env: Literal["development", "staging", "production", "test"] = "development"
-    debug: bool = False
-    log_level: str = "INFO"
-    api_v1_prefix: str = "/api/v1"
+    app_name: str = Field(
+        default="ragforge", description="Name in API docs, logs and PostgreSQL connections"
+    )
+    env: Literal["development", "staging", "production", "test"] = Field(
+        default="development",
+        description=(
+            "Deployment stage. staging and production refuse to start with an unsafe "
+            "configuration (the container image sets production)"
+        ),
+    )
+    debug: bool = Field(default=False, description="Debug mode; refused in production")
+    log_level: str = Field(default="INFO", description="Log level; DEBUG is refused in production")
+    api_v1_prefix: str = Field(default="/api/v1", description="Path prefix of the API routes")
 
     # Server Settings
-    host: str = "0.0.0.0"
-    port: int = 8000
+    host: str = Field(default="0.0.0.0", description="Unused: pass --host to uvicorn")
+    port: int = Field(default=8000, description="Unused: pass --port to uvicorn")
 
-    # Placeholders for future services (optional defaults, no hardcoded secrets)
+    # PostgreSQL persistence settings (no hardcoded credentials)
     database_url: SecretStr | None = Field(
         default=None,
-        description="PostgreSQL async connection string",
+        description="PostgreSQL async connection string (postgresql+asyncpg://...)",
+    )
+    database_pool_size: int = Field(
+        default=10,
+        ge=1,
+        description="SQLAlchemy AsyncEngine persistent connection pool size",
+    )
+    database_max_overflow: int = Field(
+        default=20,
+        ge=0,
+        description="Maximum overflow connections allowed above database_pool_size",
+    )
+    database_pool_timeout: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Seconds to wait for an available connection from the pool",
+    )
+    database_pool_recycle: int = Field(
+        default=1800,
+        ge=0,
+        description="Maximum connection age in seconds before transparent pool recycling",
+    )
+    database_command_timeout: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Default PostgreSQL statement/command timeout in seconds",
+    )
+    database_ssl_mode: Literal["disable", "require", "verify-ca", "verify-full"] | None = Field(
+        default=None,
+        description=(
+            "PostgreSQL TLS mode. Production needs verify-full (certificate and host name "
+            "checked); unset leaves TLS to the connection URL"
+        ),
+    )
+    database_ssl_root_cert: str | None = Field(
+        default=None,
+        description="CA bundle for verify-ca/verify-full (default: system trust store)",
+    )
+    database_echo: bool = Field(
+        default=False,
+        description="Enable SQLAlchemy SQL query logging (development debugging only)",
     )
     qdrant_url: str = Field(
         default="http://localhost:6333",
@@ -55,6 +104,12 @@ class Settings(BaseSettings):
     qdrant_api_key: SecretStr | None = Field(
         default=None,
         description="Optional API key for Qdrant Cloud or protected instances",
+    )
+    qdrant_timeout_seconds: int = Field(
+        default=20,
+        ge=1,
+        description="Time allowed for one Qdrant request. Creating a collection on a busy or "
+        "freshly started server can take longer than the client's own default of 5 seconds",
     )
     qdrant_collection: str = Field(
         default="ragforge_chunks",
@@ -77,6 +132,14 @@ class Settings(BaseSettings):
         default=None,
         description="Optional local cache directory for embedding models",
     )
+    embedding_threads: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "CPU threads per embedding model (default: the container's CPU quota, or all "
+            "CPUs without one). Set it where several processes share a host without quotas"
+        ),
+    )
     groq_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("GROQ_API_KEY", "RAGFORGE_GROQ_API_KEY"),
@@ -92,7 +155,7 @@ class Settings(BaseSettings):
         description="Primary LLM provider identifier (e.g. groq, openai)",
     )
     llm_model: str = Field(
-        default="llama-3.3-70b-versatile",
+        default="openai/gpt-oss-120b",
         description="Primary LLM model identifier",
     )
     llm_fallback_provider: str | None = Field(
@@ -100,7 +163,7 @@ class Settings(BaseSettings):
         description="Optional fallback LLM provider identifier invoked on transient errors",
     )
     llm_fallback_model: str = Field(
-        default="gpt-4o-mini",
+        default="gpt-6-luna",
         description="Fallback LLM model identifier",
     )
     llm_temperature: float = Field(
@@ -110,9 +173,12 @@ class Settings(BaseSettings):
         description="Default sampling temperature for LLM generation",
     )
     llm_max_tokens: int = Field(
-        default=1024,
+        default=4096,
         gt=0,
-        description="Default maximum token count for generated completions",
+        description=(
+            "Default maximum token count for generated completions. Reasoning models spend "
+            "part of it before the answer"
+        ),
     )
     llm_timeout: float = Field(
         default=30.0,
@@ -183,11 +249,356 @@ class Settings(BaseSettings):
         ge=0.0,
         description="Weight multiplier for lexical retrieval scores in RRF",
     )
+    lexical_ranking: Literal["ts_rank_cd", "ts_rank", "two_stage", "weighted"] = Field(
+        default="weighted",
+        description=(
+            "PostgreSQL full-text ranking for tenant lexical search: weighted (word rarity, "
+            "frequency and proximity), ts_rank_cd (cover density, proximity-aware), ts_rank "
+            "(frequency only) or two_stage (ts_rank pre-selects lexical_rerank_candidates, "
+            "ts_rank_cd orders them). Tenant/generation filtering is identical for all"
+        ),
+    )
+    lexical_rank_normalization: int = Field(
+        default=0,
+        ge=0,
+        le=63,
+        description="PostgreSQL ts_rank/ts_rank_cd normalization bit mask (0 = none)",
+    )
+    lexical_rerank_candidates: int = Field(
+        default=200,
+        ge=1,
+        description="Matches ordered by proximity in the two_stage and weighted lexical ranking",
+    )
     hybrid_candidate_k: int = Field(
         default=20,
         gt=0,
         description="Candidate pool size retrieved from hybrid channels prior to top-k selection",
     )
+
+    # API abuse protection (M1.9). Request limits are per API process: with N processes a
+    # tenant can reach N times the configured rate, so the edge proxy remains the place for
+    # a global limit. 0 disables an individual limit.
+    max_request_body_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=1024,
+        description="Largest accepted HTTP request body; larger bodies get 413 unread",
+    )
+    request_body_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Time allowed to receive a complete request body (slow uploads get 408)",
+    )
+    max_document_chars: int = Field(
+        default=2_000_000,
+        ge=1,
+        description="Largest document content accepted by POST /ingest, in characters",
+    )
+    max_metadata_bytes: int = Field(
+        default=16 * 1024,
+        ge=2,
+        description="Largest document metadata object, as serialized JSON bytes",
+    )
+    max_question_chars: int = Field(
+        default=4_000,
+        ge=1,
+        description="Longest question accepted by POST /query, in characters",
+    )
+    rate_limit_query_per_minute: int = Field(
+        default=300, ge=0, description="Queries per tenant per minute, per API process"
+    )
+    rate_limit_ingest_per_minute: int = Field(
+        default=1_200, ge=0, description="Ingest requests per tenant per minute, per API process"
+    )
+    rate_limit_other_per_minute: int = Field(
+        default=600,
+        ge=0,
+        description="Delete, job-status and replay requests per tenant per minute, per process",
+    )
+    rate_limit_auth_failures_per_minute: int = Field(
+        default=60,
+        ge=0,
+        description=(
+            "Failed authentications per client address per minute, per process; further "
+            "requests from that address get 429 before any credential lookup"
+        ),
+    )
+    max_concurrent_queries_per_tenant: int = Field(
+        default=16,
+        ge=0,
+        description="Queries one tenant may have in flight in one API process",
+    )
+    tenant_max_documents: int = Field(
+        default=100_000, ge=0, description="Live documents one tenant may store"
+    )
+    tenant_max_collections: int = Field(
+        default=100, ge=0, description="Collections one tenant may own"
+    )
+    tenant_max_pending_events: int = Field(
+        default=20_000,
+        ge=0,
+        description="Unindexed events one tenant may queue before ingestion answers 429",
+    )
+    tenant_usage_cache_seconds: float = Field(
+        default=5.0,
+        ge=0.0,
+        description=(
+            "How long measured tenant usage is reused. Quotas are soft: they can be "
+            "exceeded by what one tenant ingests within this window"
+        ),
+    )
+    query_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        description="Total time one query may take, LLM fallback included, before 504",
+    )
+    metrics_token: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Bearer token for GET /metrics. In production/staging the endpoint does not "
+            "exist (404) until this is set"
+        ),
+    )
+    metrics_backlog_cache_seconds: float = Field(
+        default=15.0,
+        ge=0.0,
+        description="How long the PostgreSQL backlog gauges on /metrics are reused",
+    )
+    allow_insecure_transport: bool = Field(
+        default=False,
+        description=(
+            "Accept unencrypted PostgreSQL, Qdrant and Kafka connections in production/"
+            "staging. Only for services on a private network that nothing else can reach"
+        ),
+    )
+
+    # Distributed Event-Driven Indexing Settings (M1.2)
+    kafka_bootstrap_servers: str = Field(
+        default="localhost:9092",
+        description="Comma-separated Kafka bootstrap broker addresses",
+    )
+    kafka_indexing_topic: str = Field(
+        default="ragforge.indexing.events.v1",
+        description="Kafka topic carrying versioned indexing lifecycle events",
+    )
+    kafka_dlq_topic: str = Field(
+        default="ragforge.indexing.dlq.v1",
+        description="Kafka dead-letter topic for unrecoverable or exhausted indexing events",
+    )
+    kafka_consumer_group: str = Field(
+        default="ragforge-indexing-workers",
+        description="Kafka consumer group identifier for distributed indexing workers",
+    )
+    kafka_client_id: str = Field(
+        default="ragforge",
+        description="Kafka client identifier reported to brokers",
+    )
+    kafka_security_protocol: Literal["PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"] = Field(
+        default="PLAINTEXT",
+        description="Kafka transport security; production needs SSL or SASL_SSL",
+    )
+    kafka_sasl_mechanism: Literal["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"] = Field(
+        default="SCRAM-SHA-512",
+        description="SASL mechanism used when kafka_security_protocol is SASL_*",
+    )
+    kafka_sasl_username: str | None = Field(default=None, description="Kafka SASL username")
+    kafka_sasl_password: SecretStr | None = Field(default=None, description="Kafka SASL password")
+    kafka_ssl_ca_file: str | None = Field(
+        default=None, description="CA bundle for Kafka TLS (default: system trust store)"
+    )
+    kafka_auto_create_topics: bool = Field(
+        default=True,
+        description=(
+            "Create missing topics at worker start. Disable when topics are provisioned "
+            "separately (managed clusters, least-privilege credentials)"
+        ),
+    )
+    kafka_replication_factor: int = Field(
+        default=1,
+        ge=-1,
+        le=15,
+        description="Replication factor of topics RAGForge creates (-1 = broker default)",
+    )
+    kafka_topic_partitions: int = Field(
+        default=3,
+        ge=1,
+        le=1024,
+        description=(
+            "Partitions for the indexing and DLQ topics when RAGForge creates them. Caps "
+            "useful indexing workers per consumer group (M1.7: drain rate scaled ~linearly "
+            "up to the partition count). Applies only at creation; existing topics are "
+            "never altered."
+        ),
+    )
+    outbox_poll_interval_seconds: float = Field(
+        default=0.5,
+        gt=0.0,
+        description="Outbox publisher polling interval in seconds when queue is idle",
+    )
+    outbox_batch_size: int = Field(
+        default=32,
+        ge=1,
+        description="Maximum outbox events claimed per publisher poll cycle",
+    )
+    outbox_lease_seconds: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Lease duration in seconds for claimed outbox events",
+    )
+    outbox_retry_base_seconds: float = Field(
+        default=1.0,
+        gt=0.0,
+        description="Base exponential backoff delay in seconds for outbox publication retries",
+    )
+    outbox_retry_max_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        description="Maximum exponential backoff delay in seconds for outbox publication retries",
+    )
+    outbox_fair_scheduling: bool = Field(
+        default=True,
+        description=(
+            "Claim outbox events round-robin across tenants (per-tenant order kept) instead "
+            "of global FIFO, so one tenant's backlog cannot monopolize publishing"
+        ),
+    )
+    outbox_max_inflight_events: int = Field(
+        default=64,
+        ge=0,
+        description=(
+            "Admission control: publish only while fewer than this many published events "
+            "are unprocessed by the indexing consumer group, keeping the backlog in "
+            "PostgreSQL where it is scheduled fairly (0 disables). Size it about "
+            "2 x indexing workers x worker batch size: smaller starves workers, larger "
+            "lets a burst queue in Kafka's FIFO again (M1.8: 512 gave no fairness gain)"
+        ),
+    )
+    outbox_outage_backoff_max_seconds: float = Field(
+        default=10.0,
+        gt=0.0,
+        description=(
+            "Maximum publisher backoff while the event transport (Kafka) is unavailable; "
+            "bounds the extra delay before the backlog drains once the broker returns"
+        ),
+    )
+    outbox_backlog_probe_interval_seconds: float = Field(
+        default=0.5,
+        ge=0.0,
+        description=(
+            "Minimum seconds between consumer-lag probes for admission control; between "
+            "probes the publisher admits against the last lag plus what it published since, "
+            "so admitted throughput is at most about max_inflight_events / interval"
+        ),
+    )
+    worker_max_retries: int = Field(
+        default=3,
+        ge=1,
+        description="Maximum transient retries per consumed indexing event before DLQ routing",
+    )
+    worker_retry_base_seconds: float = Field(
+        default=0.5,
+        gt=0.0,
+        description="Base backoff delay in seconds for transient worker processing failures",
+    )
+    worker_retry_max_seconds: float = Field(
+        default=15.0,
+        gt=0.0,
+        description="Maximum backoff delay in seconds for transient worker processing failures",
+    )
+    worker_poll_timeout_ms: int = Field(
+        default=500,
+        ge=10,
+        description="Kafka poll timeout in milliseconds per worker iteration",
+    )
+    worker_batch_size: int = Field(
+        default=32,
+        ge=1,
+        description="Maximum Kafka records polled and committed per worker batch",
+    )
+    worker_metrics_log_interval_seconds: float = Field(
+        default=60.0,
+        ge=0.0,
+        description=(
+            "Seconds between structured metrics snapshot logs from the indexing worker and "
+            "outbox publisher (0 disables)"
+        ),
+    )
+    worker_heartbeat_file: str | None = Field(
+        default=None,
+        description=(
+            "File touched on every worker loop iteration; a container health check reports "
+            "the process dead when it is too old"
+        ),
+    )
+    reconcile_interval_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        description="Interval in seconds between periodic PostgreSQL-Qdrant reconciliations",
+    )
+    reconcile_batch_size: int = Field(
+        default=100,
+        ge=1,
+        description="Batch size used during Qdrant point identity scrolling and repairs",
+    )
+
+    # Tenant API authentication. Managed (database-backed) credentials are the primary
+    # mechanism; ``tenant_api_keys`` is the deprecated static mapping kept for transition.
+    api_auth_required: bool | None = Field(
+        default=None,
+        description=(
+            "Require an API key on tenant endpoints. Always on in production/staging (an "
+            "explicit false is rejected there); in development/test it defaults to on only "
+            "when static keys are configured."
+        ),
+    )
+    allow_static_api_keys: bool = Field(
+        default=False,
+        description=(
+            "DEPRECATED transition switch. In production/staging the static tenant_api_keys "
+            "mapping is refused at startup unless this is true. Development/test always "
+            "accept configured static keys."
+        ),
+    )
+    api_key_last_used_interval_seconds: int = Field(
+        default=60,
+        ge=0,
+        le=86_400,
+        description="Minimum seconds between last_used_at writes for one credential.",
+    )
+    tenant_api_keys: dict[str, SecretStr] = Field(
+        default_factory=dict,
+        description=(
+            "DEPRECATED static mapping tenant UUID -> API key (distinct per tenant). Grants "
+            "every scope. Replace with managed keys ('ragforge api-keys create')."
+        ),
+    )
+
+    @field_validator("tenant_api_keys")
+    @classmethod
+    def validate_tenant_api_keys(cls, v: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        """Normalize tenant UUID keys and reject empty secrets."""
+        from uuid import UUID
+
+        normalized: dict[str, SecretStr] = {}
+        seen_secrets: set[str] = set()
+        for raw_tenant, secret in v.items():
+            try:
+                tenant_key = str(UUID(str(raw_tenant)))
+            except ValueError as exc:
+                raise ValueError(
+                    f"tenant_api_keys key '{raw_tenant}' is not a valid tenant UUID."
+                ) from exc
+            if not secret.get_secret_value().strip():
+                raise ValueError(f"tenant_api_keys entry for tenant {tenant_key} is empty.")
+            if secret.get_secret_value() in seen_secrets:
+                # A key is the tenant identity; sharing one would make identity ambiguous.
+                raise ValueError("tenant_api_keys must assign a distinct API key to each tenant.")
+            if secret.get_secret_value().startswith("rfk_"):
+                raise ValueError(
+                    "tenant_api_keys entries may not use the managed 'rfk_' key format."
+                )
+            seen_secrets.add(secret.get_secret_value())
+            normalized[tenant_key] = secret
+        return normalized
 
     @field_validator("embedding_provider", mode="before")
     @classmethod
@@ -228,6 +639,41 @@ class Settings(BaseSettings):
                 "hybrid_enabled=True."
             )
         return self
+
+    @model_validator(mode="after")
+    def validate_api_auth_configuration(self) -> "Settings":
+        """Production-like environments can never run with authentication weakened."""
+        if is_production_like(self.env):
+            if self.api_auth_required is False:
+                raise ValueError(f"api_auth_required=false is not allowed when env='{self.env}'.")
+            if self.tenant_api_keys and not self.allow_static_api_keys:
+                raise ValueError(
+                    "Static tenant_api_keys are deprecated and refused when "
+                    f"env='{self.env}'. Issue managed keys with 'ragforge api-keys create', "
+                    "or set RAGFORGE_ALLOW_STATIC_API_KEYS=true for a temporary transition."
+                )
+        return self
+
+
+def is_production_like(env: str) -> bool:
+    """Environments that must fail closed (no unauthenticated access, ever)."""
+    return env in ("production", "staging")
+
+
+def api_auth_required(settings: Settings) -> bool:
+    """Whether a request without an API key must be rejected."""
+    if is_production_like(settings.env):
+        return True
+    if settings.api_auth_required is not None:
+        return settings.api_auth_required
+    return bool(settings.tenant_api_keys)
+
+
+def static_api_keys_enabled(settings: Settings) -> bool:
+    """Whether the deprecated static key mapping may authenticate requests."""
+    if not settings.tenant_api_keys:
+        return False
+    return settings.allow_static_api_keys or not is_production_like(settings.env)
 
 
 def resolve_vector_dimension(
@@ -281,5 +727,15 @@ def resolve_vector_dimension(
 
 @lru_cache
 def get_settings() -> Settings:
-    """Returns a cached Settings instance."""
-    return Settings()
+    """Returns a cached Settings instance.
+
+    ``RAGFORGE_SECRETS_DIR`` names a directory with one file per setting (file name =
+    environment variable name), as mounted by Docker and Kubernetes secrets. Environment
+    variables win over files.
+    """
+    secrets_dir = os.environ.get("RAGFORGE_SECRETS_DIR")
+    if not secrets_dir:
+        return Settings()
+    if not os.path.isdir(secrets_dir):
+        raise ConfigurationError("RAGFORGE_SECRETS_DIR is not a directory.")
+    return Settings(_secrets_dir=secrets_dir)  # type: ignore[call-arg]

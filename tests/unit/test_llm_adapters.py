@@ -232,7 +232,7 @@ async def test_openai_adapter_success() -> None:
     assert call_kwargs["model"] == "gpt-4o-mini"
     # Overridden in request:
     assert call_kwargs["temperature"] == 0.5
-    assert call_kwargs["max_tokens"] == 250
+    assert call_kwargs["max_completion_tokens"] == 250
 
 
 def test_openai_missing_api_key() -> None:

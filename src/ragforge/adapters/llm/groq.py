@@ -5,6 +5,7 @@ from typing import Any
 import groq
 from groq import AsyncGroq
 
+from ragforge.adapters.llm.errors import model_retired
 from ragforge.domain.exceptions import (
     LLMAuthenticationError,
     LLMConfigurationError,
@@ -20,7 +21,7 @@ from ragforge.ports.llm import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
 
 class GroqLLMProvider(BaseLLMProvider):
@@ -39,7 +40,7 @@ class GroqLLMProvider(BaseLLMProvider):
 
         Args:
             api_key: Groq Cloud API key. If omitted, checks client or raises error.
-            model: Default model identifier (defaults to llama-3.3-70b-versatile).
+            model: Default model identifier (defaults to openai/gpt-oss-120b).
             temperature: Default sampling temperature (0.0 to 2.0).
             max_tokens: Default maximum output tokens to generate.
             timeout: HTTP request timeout in seconds.
@@ -140,7 +141,10 @@ class GroqLLMProvider(BaseLLMProvider):
         except groq.InternalServerError as exc:
             msg = self._sanitize(f"Groq service error (500): {exc.message}")
             raise LLMProviderUnavailableError(msg, provider="groq") from exc
-        except groq.BadRequestError as exc:
+        except (groq.NotFoundError, groq.BadRequestError) as exc:
+            if model_retired(exc.status_code, exc.body):
+                msg = self._sanitize(f"Groq no longer serves the model: {exc.message}")
+                raise LLMProviderUnavailableError(msg, provider="groq") from exc
             msg = self._sanitize(f"Groq bad request: {exc.message}")
             raise LLMInvalidRequestError(msg, provider="groq") from exc
         except groq.APIStatusError as exc:
@@ -159,6 +163,12 @@ class GroqLLMProvider(BaseLLMProvider):
         content = ""
         if completion.choices and completion.choices[0].message:
             content = completion.choices[0].message.content or ""
+        if not content.strip():
+            # Reasoning models can spend the whole token budget before the first word.
+            reason = completion.choices[0].finish_reason if completion.choices else None
+            raise LLMProviderUnavailableError(
+                f"Groq returned no text (finish_reason={reason}).", provider="groq"
+            )
 
         usage: LLMUsage | None = None
         if completion.usage:

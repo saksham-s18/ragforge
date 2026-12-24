@@ -34,6 +34,10 @@ class VectorDimensionMismatchError(VectorStoreError):
     """Raised when a vector dimension does not match the expected store dimension."""
 
 
+class VectorDistanceMismatchError(VectorStoreError):
+    """Raised when an existing vector index uses a different distance metric."""
+
+
 class VectorStoreConnectionError(VectorStoreError):
     """Raised when connecting to the vector store fails or times out."""
 
@@ -145,12 +149,122 @@ class DatasetValidationError(EvaluationError):
     """Raised when an evaluation dataset fails validation or parsing."""
 
 
+class TenantScopeError(RAGForgeError):
+    """Raised when a tenant retrieval scope cannot be established.
+
+    Covers a collection that does not exist *for the authenticated tenant* (including one
+    owned by another tenant). Messages surfaced to clients must stay generic so that the
+    existence of other tenants' collections is never revealed.
+    """
+
+
+class RetrievalConsistencyError(RAGForgeError):
+    """Raised when retrieval cannot prove its results come from the serving generation.
+
+    The collection's serving generation (or embedding space) kept changing while the
+    request executed, e.g. repeated activations/rollbacks. Failing closed is preferred to
+    returning results of an obsolete generation; the request can simply be retried.
+    """
+
+
+class TenantQuotaExceededError(RAGForgeError):
+    """A tenant reached a stored-resource quota (documents, collections)."""
+
+
+class TenantBacklogExceededError(RAGForgeError):
+    """A tenant has too much unindexed work queued; retry once the backlog drains."""
+
+
+class ApiCredentialError(RAGForgeError):
+    """Base class for API credential management and authentication failures."""
+
+
+class ApiKeyAuthenticationError(ApiCredentialError):
+    """The presented API key is malformed, unknown, wrong, revoked or expired.
+
+    ``reason`` is a fixed machine code for logs/metrics/audit; it is never shown to
+    clients, which always receive the same generic rejection.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"API key rejected ({reason}).")
+        self.reason = reason
+
+
+class ApiKeyAuthorizationError(ApiCredentialError):
+    """A valid API key lacks the scope or tenant required by the request."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"API key not authorized ({reason}).")
+        self.reason = reason
+
+
+class ApiCredentialNotFoundError(ApiCredentialError):
+    """No credential with this key id exists for the given tenant."""
+
+
+class ApiCredentialConflictError(ApiCredentialError):
+    """A uniqueness rule was hit (key id collision or a concurrent rotation)."""
+
+
+class ApiCredentialStateError(ApiCredentialError):
+    """The requested lifecycle transition is not allowed in the credential's state."""
+
+
+class EmbeddingSpaceError(RAGForgeError):
+    """Base class for embedding-space registry and compatibility failures."""
+
+
+class EmbeddingSpaceNotFoundError(EmbeddingSpaceError):
+    """No embedding space with the given id or name exists."""
+
+
+class EmbeddingSpaceConflictError(EmbeddingSpaceError):
+    """An embedding space with the same name or index already exists."""
+
+
+class EmbeddingSpaceCompatibilityError(EmbeddingSpaceError):
+    """Vectors, provider or index do not match the embedding space they are used with."""
+
+
+class EmbeddingSpaceStateError(EmbeddingSpaceError):
+    """The embedding space cannot be used or retired in its current state."""
+
+
+class EmbeddingMigrationError(RAGForgeError):
+    """Base class for embedding-space migration failures."""
+
+
+class EmbeddingMigrationNotFoundError(EmbeddingMigrationError):
+    """No migration with the given id exists."""
+
+
+class EmbeddingMigrationConflictError(EmbeddingMigrationError):
+    """Another migration is already open for the collection."""
+
+
+class EmbeddingMigrationStateError(EmbeddingMigrationError):
+    """The requested lifecycle transition is not allowed in the migration's state."""
+
+
+class EmbeddingMigrationNotReadyError(EmbeddingMigrationError):
+    """The generation to be served is not completely indexed yet."""
+
+
 class ConfigurationError(RAGForgeError, ValueError):
     """Raised when application/provider configuration is invalid or unsupported."""
 
 
 class PersistenceError(RAGForgeError):
     """Base exception for local persistence and state-storage errors."""
+
+
+class EventTransportUnavailableError(PersistenceError):
+    """The event transport (broker) cannot accept or deliver events right now.
+
+    The event itself is fine: callers must keep it (PostgreSQL stays authoritative), not
+    spend its retry budget and not dead-letter it, and retry after backing off (M1.8).
+    """
 
 
 class CorruptPersistenceError(PersistenceError, ValueError):
