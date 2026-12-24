@@ -80,6 +80,9 @@ With one broker, everything works, but a broker loss needs the
    compose run --rm ops ragforge api-keys create --tenant-slug smoke-test --create-tenant \
      --name smoke --scope query --scope ingest --scope delete --scope jobs:read
    ```
+   To rerank with the cross-encoder ([effect and cost](evaluation.md)), the image needs its
+   model: build it with `--build-arg RERANKER_MODEL=Xenova/ms-marco-MiniLM-L-6-v2`. An API
+   process then uses about 250 MiB more.
 5. **Verify** with `deploy/smoke_test.py`: it writes a document, waits until it is indexed,
    asks for it, checks the citation, deletes it and checks that it is gone. This is also
    the only step that proves the LLM key and model name work: check in its output that the
