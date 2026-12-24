@@ -54,8 +54,19 @@ jobs:
       - name: Run Mypy type checker
         run: uv run mypy
 
+      # Includes the retrieval quality gate (tests/unit/test_retrieval_quality_gate.py).
       - name: Run Pytest test suite
         run: uv run pytest
+
+      - name: Evaluation datasets and CLI, without network
+        env:
+          RAGFORGE_EMBEDDING_PROVIDER: deterministic
+          RAGFORGE_QDRANT_VECTOR_DIMENSION: "384"
+        run: |
+          uv run ragforge evaluate validate
+          uv run ragforge evaluate run handbook/dev -s hybrid -s hybrid-score \
+            --min recall@5=0.75 --min mrr=0.72 --min ndcg@5=0.68 \
+            --markdown "$GITHUB_STEP_SUMMARY"
 
       - name: Shell scripts and compose files
         run: |

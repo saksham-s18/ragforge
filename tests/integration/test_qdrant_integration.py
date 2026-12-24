@@ -7,14 +7,13 @@ from qdrant_client import AsyncQdrantClient
 from ragforge.adapters.vector_stores.qdrant import QdrantVectorStore
 from ragforge.domain.exceptions import VectorDimensionMismatchError
 from ragforge.domain.models import Chunk, ChunkMetadata
-
-QDRANT_TEST_URL = "http://localhost:6333"
+from tests.integration.test_m1_2_hardening_integration import _qdrant_url
 
 
 @pytest.fixture
 async def qdrant_client() -> AsyncQdrantClient:
     """Fixture providing a connected AsyncQdrantClient."""
-    client = AsyncQdrantClient(url=QDRANT_TEST_URL, check_compatibility=False)
+    client = AsyncQdrantClient(url=_qdrant_url(), check_compatibility=False)
     yield client
     await client.close()
 
