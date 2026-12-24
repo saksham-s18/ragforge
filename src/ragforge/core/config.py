@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     )
     embedding_cache_dir: str | None = Field(
         default=None,
-        description="Optional local cache directory for embedding models",
+        description="Optional local cache directory for embedding and reranking models",
     )
     embedding_threads: int | None = Field(
         default=None,
@@ -201,12 +201,36 @@ class Settings(BaseSettings):
     )
     reranker_provider: str = Field(
         default="deterministic",
-        description="Reranker provider identifier (e.g. deterministic)",
+        description=(
+            "Reranker: cross_encoder (a local transformer model, see docs/evaluation.md) or "
+            "deterministic (word overlap, for tests)"
+        ),
+    )
+    reranker_model: str = Field(
+        default="Xenova/ms-marco-MiniLM-L-6-v2",
+        description=(
+            "FastEmbed cross-encoder of the cross_encoder reranker. It uses the cache "
+            "directory and threads of the embedding model"
+        ),
+    )
+    reranker_weight: float = Field(
+        default=0.5,
+        gt=0,
+        le=1,
+        description=(
+            "Share of the cross-encoder in the final score; the rest is the retrieval score "
+            "(1 = the model alone decides)"
+        ),
+    )
+    rerank_timeout_seconds: float = Field(
+        default=5.0,
+        gt=0,
+        description="Longest wait for the reranker; then the retrieval order is used",
     )
     rerank_candidate_k: int = Field(
         default=20,
         gt=0,
-        description="Number of candidate chunks to retrieve from vector store before reranking",
+        description="Best retrieved chunks given to the reranker; its cost grows with them",
     )
     rerank_top_k: int = Field(
         default=5,
@@ -232,7 +256,10 @@ class Settings(BaseSettings):
     )
     fusion_strategy: str = Field(
         default="rrf",
-        description="Fusion strategy identifier for multi-channel retrieval (currently 'rrf')",
+        description=(
+            "How hybrid retrieval combines both channels: rrf (reciprocal ranks) or "
+            "relative_score (scores scaled to 0..1 per query)"
+        ),
     )
     rrf_k: int = Field(
         default=60,
@@ -242,12 +269,12 @@ class Settings(BaseSettings):
     rrf_dense_weight: float = Field(
         default=1.0,
         ge=0.0,
-        description="Weight multiplier for dense retrieval scores in RRF",
+        description="Weight of the dense channel in hybrid fusion (both strategies)",
     )
     rrf_lexical_weight: float = Field(
         default=1.0,
         ge=0.0,
-        description="Weight multiplier for lexical retrieval scores in RRF",
+        description="Weight of the lexical channel in hybrid fusion (both strategies)",
     )
     lexical_ranking: Literal["ts_rank_cd", "ts_rank", "two_stage", "weighted"] = Field(
         default="weighted",
@@ -621,9 +648,9 @@ class Settings(BaseSettings):
     def validate_fusion_strategy(cls, v: str) -> str:
         """Validate that the configured fusion strategy is currently supported."""
         strategy = v.strip().lower()
-        if strategy != "rrf":
+        if strategy not in ("rrf", "relative_score"):
             raise ValueError(
-                f"Unsupported fusion strategy '{v}'. Only 'rrf' is currently supported."
+                f"Unsupported fusion strategy '{v}'. Supported: 'rrf', 'relative_score'."
             )
         return strategy
 

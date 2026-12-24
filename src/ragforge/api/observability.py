@@ -49,7 +49,12 @@ class RequestMetricsMiddleware:
 
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 
-_LATENCY_FIELDS = ("processing_latency", "embedding_latency", "qdrant_upsert_latency")
+_LATENCY_FIELDS = (
+    "processing_latency",
+    "embedding_latency",
+    "qdrant_upsert_latency",
+    "rerank_latency",
+)
 
 
 def _escape(value: str) -> str:

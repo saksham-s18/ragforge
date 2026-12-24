@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import logging
 from collections.abc import AsyncGenerator
@@ -7,6 +8,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from ragforge.api.dependencies import get_reranker
 from ragforge.api.errors import map_domain_exception
 from ragforge.api.limits import RequestBodyLimitMiddleware, RequestLimiter
 from ragforge.api.observability import RequestMetricsMiddleware
@@ -33,6 +35,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # API credential source (raises ConfigurationError, aborting startup).
         validate_api_auth_configuration(app_settings)
         require_production_config(app_settings, "api")
+        if app_settings.reranking_enabled:
+            # A missing model must stop the deployment, not the first question. The model is
+            # shared by the process, so requests find it loaded.
+            await asyncio.to_thread(get_reranker, app_settings)
     yield
     # Shutdown: Release any application-scoped closables
     closables = getattr(app.state, "_closables", [])

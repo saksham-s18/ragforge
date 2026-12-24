@@ -1,0 +1,605 @@
+{
+ "name": "handbook",
+ "version": "1.0",
+ "split": "test",
+ "description": "Held-out questions about the same handbook. Do not tune with them.",
+ "corpus": "corpus.jsonl",
+ "cases": [
+  {
+   "id": "test-exact-keyword-1",
+   "question": "HLD-4021",
+   "category": "exact_keyword",
+   "difficulty": "easy",
+   "relevance": {
+    "errors/hld-4021.md": 2
+   },
+   "relevant_passages": [
+    "the issue time of a token lies more than 90 seconds in the future"
+   ],
+   "expected_answer": "The issue time of the token lies more than 90 seconds in the future."
+  },
+  {
+   "id": "test-exact-keyword-2",
+   "question": "haldenctl certs reissue",
+   "category": "exact_keyword",
+   "difficulty": "easy",
+   "relevance": {
+    "security/tls-certificates.md": 2
+   },
+   "relevant_passages": [
+    "a new certificate is requested with the command haldenctl certs reissue"
+   ],
+   "expected_answer": "It requests a new certificate for a customer domain."
+  },
+  {
+   "id": "test-exact-keyword-3",
+   "question": "/v2/exports endpoint",
+   "category": "exact_keyword",
+   "difficulty": "easy",
+   "relevance": {
+    "product/export.md": 2
+   },
+   "relevant_passages": [
+    "For regular exports use the endpoint /v2/exports"
+   ],
+   "expected_answer": "It delivers regular, incremental exports."
+  },
+  {
+   "id": "test-exact-keyword-4",
+   "question": "X-Halden-Trace: force",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/tracing.md": 2
+   },
+   "relevant_passages": [
+    "send the header X-Halden-Trace: force"
+   ],
+   "expected_answer": "The header keeps the trace of a particular request."
+  },
+  {
+   "id": "test-exact-keyword-5",
+   "question": "Retry-After status 429",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "errors/hld-4290.md": 2
+   },
+   "relevant_passages": [
+    "The Retry-After header tells the client how many seconds to wait"
+   ],
+   "expected_answer": "The header says how many seconds to wait after exceeding the rate limit."
+  },
+  {
+   "id": "test-exact-keyword-6",
+   "question": "systemctl restart halden-agent",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/certificate-expiry.md": 2
+   },
+   "relevant_passages": [
+    "Restart the agent with systemctl restart halden-agent"
+   ],
+   "expected_answer": "It restarts the agent that renews internal certificates."
+  },
+  {
+   "id": "test-exact-keyword-7",
+   "question": "event_date partition column",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "data/warehouse.md": 2
+   },
+   "relevant_passages": [
+    "Use the partition column event_date to keep them small"
+   ],
+   "expected_answer": "It keeps warehouse queries small."
+  },
+  {
+   "id": "test-exact-keyword-8",
+   "question": "status 410 version 1",
+   "category": "exact_keyword",
+   "difficulty": "hard",
+   "relevance": {
+    "product/api-versions.md": 2
+   },
+   "relevant_passages": [
+    "Calls to it are answered with status 410"
+   ],
+   "expected_answer": "Version 1 was switched off and answers with status 410."
+  },
+  {
+   "id": "test-semantic-1",
+   "question": "I feel sick today, whom do I inform and until when?",
+   "category": "semantic",
+   "difficulty": "easy",
+   "relevance": {
+    "people/sick-leave.md": 2
+   },
+   "relevant_passages": [
+    "Tell your lead before 10:00 on the first day"
+   ],
+   "expected_answer": "Tell your lead before 10:00 on the first day."
+  },
+  {
+   "id": "test-semantic-2",
+   "question": "We removed a workspace by accident. Can it be brought back?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "product/deletion.md": 2
+   },
+   "relevant_passages": [
+    "stays in the bin for 30 days, and any owner can restore it"
+   ],
+   "expected_answer": "Yes, any owner can restore it within 30 days."
+  },
+  {
+   "id": "test-semantic-3",
+   "question": "The company login service has crashed and nobody can get in. What now?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "security/break-glass.md": 2,
+    "support/login-problems.md": 0
+   },
+   "relevant_passages": [
+    "When the identity provider is down, nobody can sign in normally"
+   ],
+   "expected_answer": "Use one of the two break-glass accounts."
+  },
+  {
+   "id": "test-semantic-4",
+   "question": "Why do we never blame a person in the write-up after an outage?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "runbooks/postmortems.md": 2
+   },
+   "relevant_passages": [
+    "The text names systems and roles, never the individuals involved"
+   ],
+   "expected_answer": "Postmortems name systems and roles, never individuals."
+  },
+  {
+   "id": "test-semantic-5",
+   "question": "Will the company pay for a conference ticket?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "people/learning-budget.md": 2,
+    "people/expenses.md": 1
+   },
+   "relevant_passages": [
+    "1,500 euros and five working days per year on courses, books and conferences"
+   ],
+   "expected_answer": "Yes, from the learning budget of 1,500 euros per year."
+  },
+  {
+   "id": "test-semantic-6",
+   "question": "The same task started a second time although it should run only once a day. Is that a bug?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "platform/scheduled-jobs.md": 2
+   },
+   "relevant_passages": [
+    "The scheduler guarantees at least one start, not exactly one"
+   ],
+   "expected_answer": "No, the scheduler guarantees at least one start, so jobs must be idempotent."
+  },
+  {
+   "id": "test-semantic-7",
+   "question": "Which country are our files kept in?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "product/data-residency.md": 2
+   },
+   "relevant_passages": [
+    "Accounts choose the European Union or the United States when they are created"
+   ],
+   "expected_answer": "In the European Union or the United States, as chosen when the account was created."
+  },
+  {
+   "id": "test-semantic-8",
+   "question": "Visitors still see the old text although we published a new one",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "platform/caching.md": 2
+   },
+   "relevant_passages": [
+    "purge by tag instead of by address"
+   ],
+   "expected_answer": "Purge the edge cache by tag."
+  },
+  {
+   "id": "test-rare-term-1",
+   "question": "Quillfish missing shard banner",
+   "category": "rare_term",
+   "difficulty": "easy",
+   "relevance": {
+    "platform/quillfish-search.md": 2
+   },
+   "relevant_passages": [
+    "whether a shard was missing when the query ran"
+   ],
+   "expected_answer": "The banner says whether a shard was missing when the query ran."
+  },
+  {
+   "id": "test-rare-term-2",
+   "question": "What is the defragmenter?",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/quillfish-search.md": 2
+   },
+   "relevant_passages": [
+    "a process named the defragmenter"
+   ],
+   "expected_answer": "The nightly process that balances the shards of Quillfish."
+  },
+  {
+   "id": "test-rare-term-3",
+   "question": "idempotency key window in Tamarack",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "data/tamarack-ledger.md": 2
+   },
+   "relevant_passages": [
+    "a second event with the same key within 35 days is ignored"
+   ],
+   "expected_answer": "35 days."
+  },
+  {
+   "id": "test-rare-term-4",
+   "question": "replication slot keeps write-ahead log",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/disk-pressure.md": 2
+   },
+   "relevant_passages": [
+    "write-ahead log that a disconnected replication slot keeps back"
+   ],
+   "expected_answer": "List the slots and drop those whose consumer no longer exists."
+  },
+  {
+   "id": "test-rare-term-5",
+   "question": "CAA record",
+   "category": "rare_term",
+   "difficulty": "hard",
+   "relevance": {
+    "errors/hld-4031.md": 2
+   },
+   "relevant_passages": [
+    "no CAA record forbids our certificate authority"
+   ],
+   "expected_answer": "Check that no CAA record forbids our certificate authority."
+  },
+  {
+   "id": "test-rare-term-6",
+   "question": "heap profile",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/memory-leak.md": 2
+   },
+   "relevant_passages": [
+    "Take a heap profile before the next kill with haldenctl profile heap"
+   ],
+   "expected_answer": "Take it with haldenctl profile heap before the next kill."
+  },
+  {
+   "id": "test-rare-term-7",
+   "question": "pseudonymous",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "data/warehouse.md": 2
+   },
+   "relevant_passages": [
+    "It holds pseudonymous customer data"
+   ],
+   "expected_answer": "The warehouse holds pseudonymous customer data."
+  },
+  {
+   "id": "test-rare-term-8",
+   "question": "mutual TLS termination",
+   "category": "rare_term",
+   "difficulty": "hard",
+   "relevance": {
+    "platform/kestrel-gateway.md": 2,
+    "runbooks/certificate-expiry.md": 1
+   },
+   "relevant_passages": [
+    "It terminates mutual TLS"
+   ],
+   "expected_answer": "Kestrel terminates mutual TLS for internal services."
+  },
+  {
+   "id": "test-long-1",
+   "question": "A receiver on our side was down over the weekend and we are not sure whether we have missed any events. Do you try to deliver them again, for how long, and how could we find out whether something is missing now that the server is back?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "product/webhooks.md": 2
+   },
+   "relevant_passages": [
+    "tried again with growing pauses for 24 hours, 15 times in total"
+   ],
+   "expected_answer": "Deliveries are tried again for 24 hours, 15 times in total; gaps show in the sequence number."
+  },
+  {
+   "id": "test-long-2",
+   "question": "I took over the pager this week and was woken up twice between midnight and four in the morning to deal with an alert. My contract says nothing about it. Do I get anything for the extra hours at night, and by when would I have to use it?",
+   "category": "long",
+   "difficulty": "hard",
+   "relevance": {
+    "people/on-call.md": 2
+   },
+   "relevant_passages": [
+    "gives the same number of hours off, to be taken within the following two weeks"
+   ],
+   "expected_answer": "The same number of hours off, to be taken within two weeks, in addition to 450 euros per week."
+  },
+  {
+   "id": "test-long-3",
+   "question": "We would like all of our staff to log in with their normal company account instead of a separate password. Our administrator is afraid of locking everyone out if a setting is wrong. What should we prepare and which safety net is there?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "product/sso.md": 2,
+    "support/login-problems.md": 1
+   },
+   "relevant_passages": [
+    "Keep one owner account with a password until the first successful test"
+   ],
+   "expected_answer": "Verify the domain, enter the metadata address and keep one owner account with a password until the first successful test."
+  },
+  {
+   "id": "test-long-4",
+   "question": "The card we had on file has expired and the last invoice could not be paid. Now we are worried that our projects will disappear. How often do you attempt the payment again and what exactly happens to our content if none of the attempts works?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "product/invoices.md": 2
+   },
+   "relevant_passages": [
+    "After the last attempt the account becomes read-only"
+   ],
+   "expected_answer": "Payment is tried again after three, seven and fourteen days; then the account becomes read-only and nothing is deleted for another 60 days."
+  },
+  {
+   "id": "test-long-5",
+   "question": "A former user has written to us and wants to know everything we have stored about them and to have it removed. At the same time our lawyers asked us not to delete anything related to a dispute with the same person. How much time do we have and which of the two requests wins?",
+   "category": "long",
+   "difficulty": "hard",
+   "relevance": {
+    "data/retention.md": 2,
+    "product/deletion.md": 1
+   },
+   "relevant_passages": [
+    "Legal holds stop every deletion that concerns the case"
+   ],
+   "expected_answer": "Requests are answered within 30 days, but legal holds stop every deletion that concerns the case."
+  },
+  {
+   "id": "test-long-6",
+   "question": "It is Friday afternoon and I have a small improvement ready that has been approved by a colleague. The tests are green. May I still bring it to production today or do I have to wait until next week?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/deployments.md": 2
+   },
+   "relevant_passages": [
+    "There are no deployments between Friday 15:00 and Monday 08:00"
+   ],
+   "expected_answer": "There are no deployments between Friday 15:00 and Monday 08:00 unless they fix an incident."
+  },
+  {
+   "id": "test-long-7",
+   "question": "While looking at the output of one of our services I noticed that it prints the full content of incoming calls, including the addresses of customers. I thought the platform removes such things automatically. Is this allowed, and what are we supposed to leave out?",
+   "category": "long",
+   "difficulty": "hard",
+   "relevance": {
+    "platform/logging.md": 2
+   },
+   "relevant_passages": [
+    "Never log access tokens, passwords, complete e-mail addresses or request bodies"
+   ],
+   "expected_answer": "It is not allowed: never log access tokens, passwords, complete e-mail addresses or request bodies."
+  },
+  {
+   "id": "test-long-8",
+   "question": "A friend of mine applied here after I had recommended the company, and she signed her contract last month. I heard that there is some kind of reward for bringing in new colleagues. How much is it and when will it be paid?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "people/hiring.md": 2
+   },
+   "relevant_passages": [
+    "rewarded with 2,000 euros after the new colleague has completed the probation period of six months"
+   ],
+   "expected_answer": "2,000 euros after the probation period of six months."
+  },
+  {
+   "id": "test-ambiguous-1",
+   "question": "token rejected",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "errors/hld-4012.md": 2,
+    "errors/hld-4021.md": 2
+   },
+   "relevant_passages": [
+    "HLD-4012 means that the access token was issued for a different audience"
+   ],
+   "expected_answer": "The audience may be wrong (HLD-4012) or the clock may be ahead (HLD-4021)."
+  },
+  {
+   "id": "test-ambiguous-2",
+   "question": "restore",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "data/backups.md": 2,
+    "platform/rollback.md": 2,
+    "product/deletion.md": 2
+   },
+   "relevant_passages": [
+    "Any moment of the last seven days can be restored"
+   ],
+   "expected_answer": "Databases, releases and deleted projects can be restored."
+  },
+  {
+   "id": "test-ambiguous-3",
+   "question": "failover",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/postgres-failover.md": 2,
+    "runbooks/region-outage.md": 2
+   },
+   "relevant_passages": [
+    "Use this runbook when the primary database is unreachable for more than two minutes"
+   ],
+   "expected_answer": "There are runbooks for a database and for a whole region."
+  },
+  {
+   "id": "test-ambiguous-4",
+   "question": "approval",
+   "category": "ambiguous",
+   "difficulty": "hard",
+   "relevance": {
+    "platform/deployments.md": 2,
+    "people/expenses.md": 2,
+    "people/learning-budget.md": 2,
+    "people/annual-leave.md": 1
+   },
+   "relevant_passages": [
+    "Production needs an approval from a second engineer"
+   ],
+   "expected_answer": "Deployments, expenses and learning purchases have approval rules."
+  },
+  {
+   "id": "test-ambiguous-5",
+   "question": "storage",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "product/plans.md": 2,
+    "product/data-residency.md": 1,
+    "data/backups.md": 1,
+    "platform/logging.md": 1
+   },
+   "relevant_passages": [
+    "Storage beyond the included amount is charged per started 100 GB"
+   ],
+   "expected_answer": "Included storage depends on the plan."
+  },
+  {
+   "id": "test-ambiguous-6",
+   "question": "who gets paged",
+   "category": "ambiguous",
+   "difficulty": "hard",
+   "relevance": {
+    "people/on-call.md": 2,
+    "runbooks/incident-severity.md": 2,
+    "security/break-glass.md": 1
+   },
+   "relevant_passages": [
+    "The on-call engineer is paged"
+   ],
+   "expected_answer": "The engineer on duty, then the deputy and the head of infrastructure."
+  },
+  {
+   "id": "test-ambiguous-7",
+   "question": "exporting",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "product/export.md": 2,
+    "product/plans.md": 1
+   },
+   "relevant_passages": [
+    "Owners can export a project as an archive"
+   ],
+   "expected_answer": "Owners can export a project as an archive with JSON files and attachments."
+  },
+  {
+   "id": "test-ambiguous-8",
+   "question": "removing access",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "security/access-reviews.md": 2,
+    "people/offboarding.md": 2,
+    "security/password-manager.md": 1
+   },
+   "relevant_passages": [
+    "Access that nobody confirms within ten working days is removed automatically"
+   ],
+   "expected_answer": "Access is removed after a review or when somebody leaves."
+  },
+  {
+   "id": "test-no-answer-1",
+   "question": "Where can I park my car at the Pune office?",
+   "category": "no_answer",
+   "difficulty": "easy",
+   "answerable": false
+  },
+  {
+   "id": "test-no-answer-2",
+   "question": "Which cloud provider hosts Tamarack?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  },
+  {
+   "id": "test-no-answer-3",
+   "question": "How do I order business cards?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  },
+  {
+   "id": "test-no-answer-4",
+   "question": "What does haldenctl network scan do?",
+   "category": "no_answer",
+   "difficulty": "hard",
+   "answerable": false
+  },
+  {
+   "id": "test-no-answer-5",
+   "question": "Is there a discount for students?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  },
+  {
+   "id": "test-no-answer-6",
+   "question": "How many days of sabbatical can I take?",
+   "category": "no_answer",
+   "difficulty": "hard",
+   "answerable": false
+  },
+  {
+   "id": "test-no-answer-7",
+   "question": "Who won the football world cup in 1998?",
+   "category": "no_answer",
+   "difficulty": "easy",
+   "answerable": false
+  },
+  {
+   "id": "test-no-answer-8",
+   "question": "Does the product support right-to-left languages?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  }
+ ]
+}

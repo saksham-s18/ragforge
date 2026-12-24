@@ -22,7 +22,7 @@ from ragforge.adapters.embeddings.factory import (
     EmbeddingProviderOptions,
     configured_embedding_space_spec,
 )
-from ragforge.adapters.fusion import ReciprocalRankFusion
+from ragforge.adapters.fusion import build_fusion
 from ragforge.adapters.kafka import (
     KafkaConsumerGroupBacklogProbe,
     KafkaEventConsumer,
@@ -49,6 +49,9 @@ from ragforge.cli_api_keys import register_parser as register_api_keys_parser
 from ragforge.cli_api_keys import run_api_keys_command
 from ragforge.cli_embeddings import register_parser as register_embeddings_parser
 from ragforge.cli_embeddings import run_embeddings_command
+from ragforge.cli_evaluate import COMMANDS as EVALUATE_COMMANDS
+from ragforge.cli_evaluate import register_commands as register_evaluate_commands
+from ragforge.cli_evaluate import run_evaluate_command
 from ragforge.cli_ops import register_parsers as register_ops_parsers
 from ragforge.cli_ops import run_ops_command
 from ragforge.cli_outbox import register_parser as register_outbox_parser
@@ -229,12 +232,14 @@ def build_parser() -> argparse.ArgumentParser:
     # 'evaluate' subcommand
     evaluate_parser = subparsers.add_parser(
         "evaluate",
-        help="Evaluate RAG pipeline components.",
+        help="Evaluate retrieval and answers, compare strategies.",
     )
     eval_subparsers = evaluate_parser.add_subparsers(
         dest="eval_target",
-        help="Target subsystem to evaluate (e.g. retrieval).",
+        help="What to do; 'run' compares retrieval strategies.",
     )
+
+    register_evaluate_commands(eval_subparsers)
 
     retrieval_parser = eval_subparsers.add_parser(
         "retrieval",
@@ -1177,14 +1182,12 @@ async def execute_retrieval_evaluation(
                 )
             lexical_index = BM25LexicalIndex(index_file=lexical_file)
 
-            if settings.fusion_strategy.lower() == "rrf":
-                fusion = ReciprocalRankFusion(
-                    k=settings.rrf_k,
-                    dense_weight=settings.rrf_dense_weight,
-                    lexical_weight=settings.rrf_lexical_weight,
-                )
-            else:
-                raise ValueError(f"Unsupported fusion strategy: {settings.fusion_strategy}")
+            fusion = build_fusion(
+                settings.fusion_strategy,
+                rrf_k=settings.rrf_k,
+                dense_weight=settings.rrf_dense_weight,
+                lexical_weight=settings.rrf_lexical_weight,
+            )
 
         if args.index_path:
             logger.info("Indexing documents from '%s' prior to evaluation", args.index_path)
@@ -1393,6 +1396,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "evaluate":
         if getattr(args, "eval_target", None) == "retrieval":
             return run_evaluate_retrieval_command(args)
+        if getattr(args, "eval_target", None) in EVALUATE_COMMANDS:
+            return run_evaluate_command(args)
         parser.print_help()
         return 0
 

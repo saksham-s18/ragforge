@@ -19,7 +19,7 @@ from ragforge.adapters.embeddings.factory import (
     EmbeddingProviderOptions,
     configured_embedding_space_spec,
 )
-from ragforge.adapters.fusion import ReciprocalRankFusion
+from ragforge.adapters.fusion import build_fusion
 from ragforge.adapters.lexical import BM25LexicalIndex
 from ragforge.adapters.llm import GroqLLMProvider, OpenAILLMProvider
 from ragforge.adapters.postgres import (
@@ -177,14 +177,15 @@ def get_fusion(
         if fusion is not None:
             return cast(BaseScoreFusion, fusion)
 
-    if app_settings.fusion_strategy.lower() == "rrf":
-        fusion = ReciprocalRankFusion(
-            k=app_settings.rrf_k,
+    try:
+        fusion = build_fusion(
+            app_settings.fusion_strategy,
+            rrf_k=app_settings.rrf_k,
             dense_weight=app_settings.rrf_dense_weight,
             lexical_weight=app_settings.rrf_lexical_weight,
         )
-    else:
-        raise ConfigurationError(f"Unsupported fusion strategy: {app_settings.fusion_strategy}")
+    except ValueError as exc:
+        raise ConfigurationError(str(exc)) from exc
 
     if request is not None:
         request.app.state.fusion = fusion
@@ -371,10 +372,21 @@ def get_reranker(
     reranker_name = app_settings.reranker_provider.strip().lower()
     if reranker_name == "deterministic":
         reranker = DeterministicReranker()
+    elif reranker_name == "cross_encoder":
+        from ragforge.adapters.rerankers.cross_encoder import CrossEncoderReranker
+
+        reranker = CrossEncoderReranker(
+            app_settings.reranker_model,
+            cache_dir=app_settings.embedding_cache_dir,
+            threads=app_settings.embedding_threads,
+            weight=app_settings.reranker_weight,
+        )
+        if request is not None:
+            _register_closable(request, reranker)
     else:
         raise ConfigurationError(
             f"Unsupported reranker provider '{app_settings.reranker_provider}'. "
-            "Supported providers: 'deterministic'."
+            "Supported providers: 'deterministic', 'cross_encoder'."
         )
 
     if request is not None:
@@ -543,6 +555,8 @@ def get_rag_service(
         default_temperature=app_settings.llm_temperature,
         default_max_tokens=app_settings.llm_max_tokens,
         hybrid_candidate_k=app_settings.hybrid_candidate_k,
+        rerank_timeout_seconds=app_settings.rerank_timeout_seconds,
+        metrics=get_metrics(request) if request is not None else None,
     )
     if request is not None:
         request.app.state.rag_service = service

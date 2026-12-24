@@ -58,6 +58,11 @@ class RetrievalService:
         self._chunk_authority = chunk_authority
         self._space_registry = space_registry
 
+    @property
+    def default_search_strategy(self) -> SearchStrategy:
+        """Strategy of requests that do not name one."""
+        return self._default_search_strategy
+
     async def retrieve(
         self,
         query: Query | str,

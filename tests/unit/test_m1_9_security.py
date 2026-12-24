@@ -711,6 +711,13 @@ def test_disabled_limits_are_reported() -> None:
     assert issues[0].severity == "warning"
 
 
+def test_word_overlap_reranking_is_reported() -> None:
+    issues = production_config_issues(_settings(reranking_enabled=True), "api")
+    assert [(i.setting, i.severity) for i in issues] == [("RAGFORGE_RERANKER_PROVIDER", "warning")]
+    model = _settings(reranking_enabled=True, reranker_provider="cross_encoder")
+    assert production_config_issues(model, "api") == []
+
+
 # --------------------------------------------------------------------------------------
 # Transport security
 # --------------------------------------------------------------------------------------

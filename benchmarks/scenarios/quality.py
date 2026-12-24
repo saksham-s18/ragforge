@@ -26,7 +26,6 @@ from benchmarks.dataset import bench_uuid
 from benchmarks.relevance import (
     build_dataset,
     dedupe_documents,
-    ndcg_at_k,
     recall_at_k,
     reciprocal_rank,
 )
@@ -40,7 +39,7 @@ async def run(ctx: BenchContext) -> None:
     from qdrant_client import AsyncQdrantClient
 
     from ragforge.adapters.embeddings import FastEmbedProvider
-    from ragforge.adapters.fusion import ReciprocalRankFusion
+    from ragforge.adapters.fusion import build_fusion
     from ragforge.adapters.postgres import (
         PostgresUnitOfWork,
         create_postgres_engine,
@@ -50,6 +49,7 @@ async def run(ctx: BenchContext) -> None:
     from ragforge.adapters.vector_stores.qdrant import QdrantVectorStore
     from ragforge.domain.enums import SearchStrategy
     from ragforge.domain.models import EventEnvelope, TenantContext
+    from ragforge.evaluation.metrics import ndcg_at_k
     from ragforge.ports.messaging import BaseEventConsumer, BaseEventPublisher, ConsumedEvent
     from ragforge.services.distributed_ingestion import (
         DistributedIngestionService,
@@ -148,16 +148,19 @@ async def run(ctx: BenchContext) -> None:
         )
         ctx.report.check("every document indexed", stuck == 0, unfinished=stuck)
 
-        cells = [("dense", rankings[0], SearchStrategy.DENSE)]
+        cells = [("dense", rankings[0], SearchStrategy.DENSE, "rrf")]
         for ranking in rankings:
-            cells.append((f"lexical/{ranking}", ranking, SearchStrategy.SPARSE))
-            cells.append((f"hybrid/{ranking}", ranking, SearchStrategy.HYBRID))
+            cells.append((f"lexical/{ranking}", ranking, SearchStrategy.SPARSE, "rrf"))
+            cells.append((f"hybrid/{ranking}", ranking, SearchStrategy.HYBRID, "rrf"))
+            cells.append(
+                (f"hybrid-score/{ranking}", ranking, SearchStrategy.HYBRID, "relative_score")
+            )
         summary: dict[str, Any] = {}
-        for label, ranking, strategy in cells:
+        for label, ranking, strategy, fusion in cells:
             service = RetrievalService(
                 provider,
                 store,
-                fusion=ReciprocalRankFusion(),
+                fusion=build_fusion(fusion),
                 chunk_authority=PostgresTenantChunkAuthority(uow, lexical_ranking=ranking),
             )
             scores: dict[str, list[tuple[float, float, float]]] = {}

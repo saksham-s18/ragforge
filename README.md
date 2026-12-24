@@ -76,7 +76,19 @@ Grounded Answer + Application-Managed Source References
 
 ## Retrieval Evaluation (Stage 9)
 
-RAGForge features an independent, deterministic evaluation framework designed to benchmark retrieval quality without relying on nondeterministic LLM judges.
+RAGForge measures retrieval and answer quality with versioned question sets, on an index in memory
+or on a real tenant collection:
+
+```bash
+uv run ragforge evaluate datasets
+uv run ragforge evaluate run handbook/dev -s hybrid -s hybrid-score --provider fastembed --markdown report.md
+uv run ragforge evaluate answers handbook/dev -s hybrid
+```
+
+It compares strategies question by question with confidence intervals, and needs no LLM.
+**[docs/evaluation.md](docs/evaluation.md) describes datasets, metrics, results and recommended
+settings.** The rest of this section covers the older `evaluate retrieval` command, which still
+works.
 
 ### Evaluation Architecture
 
@@ -161,33 +173,27 @@ MRR: 1.0000
 
 ---
 
-## Retrieval Reranking (Stage 10)
+## Retrieval Reranking
 
-RAGForge implements a two-stage retrieval architecture decoupling initial candidate generation from final context selection:
+An optional second stage reads the best candidates again and puts the most relevant ones first.
+It is off by default.
 
-1. **Why Reranking Exists**:
-   - Initial vector search (bi-encoder dense retrieval) is fast and effective at identifying a broad candidate pool ($K = 20$). However, dense vector embeddings can exhibit semantic blindness toward exact keyword matches, domain codes, or subtle query phrasing.
-   - Second-stage reranking evaluates candidate chunks with higher precision, placing the most relevant evidence at the top ranks ($K = 5$) before prompt assembly.
+| `RAGFORGE_RERANKER_PROVIDER` | What it does | Measured effect on nDCG@5 (held-out questions) |
+| :--- | :--- | :--- |
+| `cross_encoder` | a local transformer model reads question and chunk together; CPU only, about 80 MB | with score fusion 0.682 → 0.712 on SciFact, 0.839 → 0.901 on the handbook; about 0.5 s per question |
+| `deterministic` (default) | counts common words, for tests | 0.839 → 0.650 on the handbook: do not use it in production |
 
-2. **Candidate Retrieval vs. Final Selection**:
-   - **Candidate Retrieval (`candidate_k`)**: `RetrievalService` retrieves an expanded candidate pool (default: 20) from the vector store.
-   - **Reranker Scoring**: `BaseReranker` scores each candidate against the query.
-   - **Final Context Selection (`top_k`)**: The top $K$ reranked chunks (default: 5) are selected for `PromptBuilder` and LLM answer synthesis.
+- `RAGFORGE_RERANK_CANDIDATE_K` limits how many chunks the reranker reads. Its cost grows with
+  them; 10 were as good as 20.
+- If the model fails or is too slow, the answer uses the retrieval order. A log warning and the
+  metric `ragforge_rerank_failures_total` report it.
+- The retrieval score (`score`) is kept; the reranker's result is `rerank_score`.
+- A reranker only reorders chunks that were retrieved for the tenant. Anything else it returns is
+  discarded.
+- Other rerankers implement the `BaseReranker` port.
 
-3. **Deterministic Lexical Reranker (`DeterministicReranker`)**:
-   - Built-in, reproducible reranker operating completely offline with zero network or external API requirements.
-   - Calculates lexical relevance using:
-     - **Query Term Overlap**: Fraction of unique query tokens present in chunk text.
-     - **Term Frequency**: Capped term frequency score reflecting keyword salience.
-     - **Exact Phrase Matching**: Bonus for matching the contiguous query phrase.
-     - **Deterministic Tie-Breaking**: Breaks ties deterministically via initial vector score, original rank, and chunk UUID.
-
-4. **Provenance Preservation**:
-   - Original vector retrieval scores (`score`) and all chunk metadata (document IDs, section headers, character offsets) are strictly preserved.
-   - Second-stage relevance score is stored separately as `rerank_score`.
-
-5. **Production Extension Points**:
-   - The clean `BaseReranker` port abstraction enables drop-in neural cross-encoders (such as BGE Reranker, Cohere, or ColBERT) without modifying core retrieval services.
+[docs/evaluation.md](docs/evaluation.md) has the recommended settings, all measurements and the
+load one process can take.
 
 ---
 
@@ -215,8 +221,9 @@ are below; [docs/configuration.md](docs/configuration.md) lists all of them.
 | `RAGFORGE_HYBRID_ENABLED` | `false` | Enable persistent BM25 lexical index + RRF score fusion |
 | `RAGFORGE_DEFAULT_SEARCH_STRATEGY` | `dense` | Default retrieval strategy (`dense`, `sparse`, or `hybrid`; `sparse` and `hybrid` require `RAGFORGE_HYBRID_ENABLED=true`) |
 | `RAGFORGE_RERANKING_ENABLED` | `false` | Whether second-stage reranking is enabled |
-| `RAGFORGE_RERANKER_PROVIDER` | `deterministic` | Reranker provider identifier (`deterministic`) |
-| `RAGFORGE_RERANK_CANDIDATE_K` | `20` | Candidate chunk retrieval depth before reranking |
+| `RAGFORGE_FUSION_STRATEGY` | `rrf` | How hybrid search combines both channels (`rrf` or `relative_score`) |
+| `RAGFORGE_RERANKER_PROVIDER` | `deterministic` | `cross_encoder` (recommended) or `deterministic` (for tests) |
+| `RAGFORGE_RERANK_CANDIDATE_K` | `20` | Best retrieved chunks given to the reranker |
 | `RAGFORGE_RERANK_TOP_K` | `5` | Final top reranked chunks selected for LLM context |
 
 ---
@@ -313,6 +320,8 @@ curl -X POST http://localhost:8000/api/v1/query \
 ## Testing & Validation
 
 The test suite runs 100% offline without requiring external network connectivity or real API keys.
+It includes a [quality gate](docs/evaluation.md#quality-gate-in-ci) that fails when ranking gets
+worse.
 
 ```bash
 # Run complete test suite (unit tests with mocked SDKs)
@@ -1421,6 +1430,10 @@ In a small collection the choice is therefore a trade: `weighted` puts more of t
 documents into the top 5, and the best one slightly less often in first place. The result is
 clear only in large collections, where the other rankings lose rare words. The queries are
 synthetic; judge with your own questions before relying on a difference of this size.
+
+M2.2 repeated the comparison on 300 questions about 5,183 scientific abstracts: there `weighted`
+reached an MRR of 0.661 and `ts_rank_cd` 0.353. It therefore stays the default. Score fusion and
+a cross-encoder improve the order further ([docs/evaluation.md](docs/evaluation.md)).
 
 A limit to know: a query made only of words that occur in most chunks ranks a part of its
 matches, so its results can vary slightly between runs.

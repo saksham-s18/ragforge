@@ -82,6 +82,8 @@ class PipelineMetrics:
     # Retrieval re-runs caused by a serving switch, and requests that gave up (HTTP 503).
     retrieval_epoch_retries_total: int = 0
     retrieval_consistency_failures_total: int = 0
+    # Requests answered in retrieval order because the reranker failed or timed out.
+    rerank_failures_total: int = 0
     consumer_lag: dict[str, int] = field(default_factory=dict)
     # Event transport (Kafka) outages seen by the outbox publisher (M1.8): failed publish
     # cycles, events handed back to the outbox without spending an attempt, and whether
@@ -101,6 +103,7 @@ class PipelineMetrics:
     processing_latency: LatencySummary = field(default_factory=LatencySummary)
     embedding_latency: LatencySummary = field(default_factory=LatencySummary)
     qdrant_upsert_latency: LatencySummary = field(default_factory=LatencySummary)
+    rerank_latency: LatencySummary = field(default_factory=LatencySummary)
     # Authentication outcomes. Deliberately unlabelled by tenant or key: global metrics
     # must not reveal which tenants exist or how active they are.
     api_auth_success_total: int = 0
@@ -140,6 +143,11 @@ class PipelineMetrics:
     def inc_retrieval_consistency_failures(self, count: int = 1) -> None:
         with self._lock:
             self.retrieval_consistency_failures_total += count
+
+    def observe_rerank(self, seconds: float, failure: str | None) -> None:
+        with self._lock:
+            self.rerank_latency.observe(seconds)
+            self.rerank_failures_total += failure is not None
 
     def record_transport_unavailable(self, released: int) -> None:
         with self._lock:
@@ -218,6 +226,7 @@ class PipelineMetrics:
                 ),
                 "retrieval_epoch_retries_total": self.retrieval_epoch_retries_total,
                 "retrieval_consistency_failures_total": (self.retrieval_consistency_failures_total),
+                "rerank_failures_total": self.rerank_failures_total,
                 "transport_unavailable_total": self.transport_unavailable_total,
                 "transport_released_events_total": self.transport_released_events_total,
                 "transport_available": self.transport_available,
@@ -233,6 +242,7 @@ class PipelineMetrics:
                 "processing_latency": self.processing_latency.to_dict(),
                 "embedding_latency": self.embedding_latency.to_dict(),
                 "qdrant_upsert_latency": self.qdrant_upsert_latency.to_dict(),
+                "rerank_latency": self.rerank_latency.to_dict(),
                 "api_auth_success_total": self.api_auth_success_total,
                 "api_auth_static_key_total": self.api_auth_static_key_total,
                 "api_auth_failures_total": dict(self.api_auth_failures_total),

@@ -13,14 +13,13 @@ from ragforge.adapters.state import InMemoryIndexStateStore
 from ragforge.adapters.vector_stores.qdrant import QdrantVectorStore
 from ragforge.services.indexing import IndexingService
 from ragforge.services.retrieval import RetrievalService
-
-QDRANT_TEST_URL = "http://localhost:6333"
+from tests.integration.test_m1_2_hardening_integration import _qdrant_url
 
 
 @pytest.fixture
 async def qdrant_client() -> AsyncQdrantClient:
     """Fixture providing a connected AsyncQdrantClient for integration tests."""
-    client = AsyncQdrantClient(url=QDRANT_TEST_URL, check_compatibility=False)
+    client = AsyncQdrantClient(url=_qdrant_url(), check_compatibility=False)
     yield client
     await client.close()
 

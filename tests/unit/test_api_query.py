@@ -292,10 +292,10 @@ def test_get_rag_service_injects_deterministic_reranker() -> None:
         _env_file=None,
     )
     rag_service = get_rag_service(settings=settings)
-    assert rag_service._reranker is not None
-    assert isinstance(rag_service._reranker, DeterministicReranker)
-    assert rag_service._reranking_enabled is True
-    assert rag_service._candidate_k == 30
+    selector = rag_service._context_selector
+    assert isinstance(selector._reranker, DeterministicReranker)
+    assert selector.reranking is True
+    assert selector.candidate_depth(7, None, None) == 30
     assert rag_service._default_top_k == 7
 
 
@@ -307,8 +307,7 @@ def test_get_rag_service_no_reranker_when_disabled() -> None:
         _env_file=None,
     )
     rag_service = get_rag_service(settings=settings)
-    assert rag_service._reranker is None
-    assert rag_service._reranking_enabled is False
+    assert rag_service._context_selector.reranking is False
     assert rag_service._default_top_k == 5
 
 

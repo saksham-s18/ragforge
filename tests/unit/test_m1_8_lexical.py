@@ -7,7 +7,6 @@ from benchmarks.relevance import (
     TOPICS,
     build_dataset,
     dedupe_documents,
-    ndcg_at_k,
     recall_at_k,
     reciprocal_rank,
 )
@@ -22,6 +21,7 @@ from ragforge.adapters.postgres.retrieval import (
 )
 from ragforge.core.config import Settings
 from ragforge.domain.models import TenantScope
+from ragforge.evaluation.metrics import ndcg_at_k
 
 
 def _sql(ranking: str, **kw: object) -> str:

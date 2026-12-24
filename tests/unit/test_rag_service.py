@@ -687,9 +687,9 @@ async def test_candidate_depth_hybrid_and_reranking_hybrid_larger() -> None:
         score_threshold=None,
         search_strategy=SearchStrategy.HYBRID,
     )
-    # Reranker receives full candidate pool of 40
+    # The hybrid pool may be deep; the reranker's cost follows its own setting
     mock_reranker.rerank.assert_awaited_once()
-    assert len(mock_reranker.rerank.call_args.kwargs["chunks"]) == 40
+    assert len(mock_reranker.rerank.call_args.kwargs["chunks"]) == 15
     assert mock_reranker.rerank.call_args.kwargs["top_k"] == 5
     assert len(response.sources) == 5
     assert response.metadata["retrieved_count"] == 40

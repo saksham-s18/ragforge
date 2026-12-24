@@ -1,0 +1,607 @@
+{
+ "name": "handbook",
+ "version": "1.0",
+ "split": "dev",
+ "description": "Questions about the handbook of a fictional company, for tuning.",
+ "corpus": "corpus.jsonl",
+ "cases": [
+  {
+   "id": "dev-exact-keyword-1",
+   "question": "HLD-4012",
+   "category": "exact_keyword",
+   "difficulty": "easy",
+   "relevance": {
+    "errors/hld-4012.md": 2
+   },
+   "relevant_passages": [
+    "the access token was issued for a different audience"
+   ],
+   "expected_answer": "The access token was issued for a different audience than the API that received it."
+  },
+  {
+   "id": "dev-exact-keyword-2",
+   "question": "X-Halden-Signature header",
+   "category": "exact_keyword",
+   "difficulty": "easy",
+   "relevance": {
+    "security/webhook-signing-secrets.md": 2
+   },
+   "relevant_passages": [
+    "sent in the X-Halden-Signature header together with a timestamp"
+   ],
+   "expected_answer": "It carries the HMAC-SHA256 signature of a webhook delivery."
+  },
+  {
+   "id": "dev-exact-keyword-3",
+   "question": "haldenctl db promote",
+   "category": "exact_keyword",
+   "difficulty": "easy",
+   "relevance": {
+    "runbooks/postgres-failover.md": 2
+   },
+   "relevant_passages": [
+    "promote the replica with the smallest replay lag using haldenctl db promote"
+   ],
+   "expected_answer": "It promotes the replica with the smallest replay lag to primary."
+  },
+  {
+   "id": "dev-exact-keyword-4",
+   "question": "OOMKilled exit code 137",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/memory-leak.md": 2
+   },
+   "relevant_passages": [
+    "the event is called OOMKilled and the exit code is 137"
+   ],
+   "expected_answer": "The container exceeded its memory limit and was ended by Kubernetes."
+  },
+  {
+   "id": "dev-exact-keyword-5",
+   "question": "next_cursor expiry",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "product/api-pagination.md": 2
+   },
+   "relevant_passages": [
+    "A cursor expires after one hour"
+   ],
+   "expected_answer": "A cursor expires after one hour."
+  },
+  {
+   "id": "dev-exact-keyword-6",
+   "question": "DiskPressure alert threshold",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/disk-pressure.md": 2
+   },
+   "relevant_passages": [
+    "fires when a volume is 85 percent full"
+   ],
+   "expected_answer": "The alert fires when a volume is 85 percent full."
+  },
+  {
+   "id": "dev-exact-keyword-7",
+   "question": "Cache-Control s-maxage edge",
+   "category": "exact_keyword",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/caching.md": 2
+   },
+   "relevant_passages": [
+    "Cache-Control header with s-maxage"
+   ],
+   "expected_answer": "The edge caches GET answers that carry a Cache-Control header with s-maxage."
+  },
+  {
+   "id": "dev-exact-keyword-8",
+   "question": "SAML 2.0 group mapping Viewer",
+   "category": "exact_keyword",
+   "difficulty": "hard",
+   "relevance": {
+    "product/sso.md": 2,
+    "product/roles.md": 1
+   },
+   "relevant_passages": [
+    "with the role Viewer unless a group mapping says otherwise"
+   ],
+   "expected_answer": "New members get the role Viewer unless a group mapping says otherwise."
+  },
+  {
+   "id": "dev-semantic-1",
+   "question": "My notebook was taken from the train, what do I do?",
+   "category": "semantic",
+   "difficulty": "easy",
+   "relevance": {
+    "security/laptop-policy.md": 2
+   },
+   "relevant_passages": [
+    "Report a missing laptop to the service desk within one hour"
+   ],
+   "expected_answer": "Report it to the service desk within one hour."
+  },
+  {
+   "id": "dev-semantic-2",
+   "question": "Can I get my money back if I change my mind about the yearly subscription?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "product/refunds.md": 2
+   },
+   "relevant_passages": [
+    "cancelled within 14 days for a full refund"
+   ],
+   "expected_answer": "Yes, annual contracts can be cancelled within 14 days for a full refund."
+  },
+  {
+   "id": "dev-semantic-3",
+   "question": "How do we turn something on for only a handful of clients without shipping new code?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/feature-flags.md": 2
+   },
+   "relevant_passages": [
+    "switch behaviour on for some customers without a deployment"
+   ],
+   "expected_answer": "Use a feature flag."
+  },
+  {
+   "id": "dev-semantic-4",
+   "question": "Why can't I find the timing details of a quick request that worked fine?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "platform/tracing.md": 2
+   },
+   "relevant_passages": [
+    "a fast and successful request usually cannot be found"
+   ],
+   "expected_answer": "Only one percent of fast and successful traces are kept."
+  },
+  {
+   "id": "dev-semantic-5",
+   "question": "How much time off do new fathers get?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "people/parental-leave.md": 2
+   },
+   "relevant_passages": [
+    "Each parent can take 20 weeks at full pay"
+   ],
+   "expected_answer": "Each parent can take 20 weeks at full pay."
+  },
+  {
+   "id": "dev-semantic-6",
+   "question": "Is it okay to answer the caller first and process the notification later?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "product/webhooks.md": 2
+   },
+   "relevant_passages": [
+    "Answer with a 2xx status within ten seconds and do the work afterwards"
+   ],
+   "expected_answer": "Yes, answer with a 2xx status within ten seconds and do the work afterwards."
+  },
+  {
+   "id": "dev-semantic-7",
+   "question": "Who has to agree before we move everything to the backup location?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/region-outage.md": 2
+   },
+   "relevant_passages": [
+    "decided by the incident commander together with the head of infrastructure"
+   ],
+   "expected_answer": "The incident commander together with the head of infrastructure."
+  },
+  {
+   "id": "dev-semantic-8",
+   "question": "What happens to things I typed on the plane if I log out before landing?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "product/mobile-offline.md": 2
+   },
+   "relevant_passages": [
+    "Signing out removes all local data, including changes that have not been sent yet"
+   ],
+   "expected_answer": "They are lost, because signing out removes changes that have not been sent."
+  },
+  {
+   "id": "dev-rare-term-1",
+   "question": "Kestrel circuit breaker",
+   "category": "rare_term",
+   "difficulty": "easy",
+   "relevance": {
+    "platform/kestrel-gateway.md": 2
+   },
+   "relevant_passages": [
+    "opens the circuit for a backend after 20 consecutive failures"
+   ],
+   "expected_answer": "Kestrel opens the circuit after 20 consecutive failures."
+  },
+  {
+   "id": "dev-rare-term-2",
+   "question": "What does upstream_ejected mean?",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/kestrel-gateway.md": 2
+   },
+   "relevant_passages": [
+    "status 503 with the reason upstream_ejected"
+   ],
+   "expected_answer": "The gateway has opened the circuit for the backend after repeated failures."
+  },
+  {
+   "id": "dev-rare-term-3",
+   "question": "when are Tamarack totals sealed",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "data/tamarack-ledger.md": 2
+   },
+   "relevant_passages": [
+    "The daily totals are sealed at 02:00 UTC"
+   ],
+   "expected_answer": "At 02:00 UTC."
+  },
+  {
+   "id": "dev-rare-term-4",
+   "question": "pg_rewind old primary",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "runbooks/postgres-failover.md": 2
+   },
+   "relevant_passages": [
+    "rebuild the old primary as a replica with pg_rewind"
+   ],
+   "expected_answer": "Rebuild the old primary as a replica with pg_rewind."
+  },
+  {
+   "id": "dev-rare-term-5",
+   "question": "DNSSEC chain broken for a customer domain",
+   "category": "rare_term",
+   "difficulty": "hard",
+   "relevance": {
+    "errors/hld-4031.md": 2,
+    "security/tls-certificates.md": 1
+   },
+   "relevant_passages": [
+    "the DNS zone is not signed with a broken DNSSEC chain"
+   ],
+   "expected_answer": "Domain validation fails with HLD-4031."
+  },
+  {
+   "id": "dev-rare-term-6",
+   "question": "trigram index substrings",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/quillfish-search.md": 2
+   },
+   "relevant_passages": [
+    "indexes our logs by trigram"
+   ],
+   "expected_answer": "Quillfish indexes logs by trigram, so substrings of three or more characters can be searched."
+  },
+  {
+   "id": "dev-rare-term-7",
+   "question": "Sunset header",
+   "category": "rare_term",
+   "difficulty": "medium",
+   "relevance": {
+    "product/api-versions.md": 2
+   },
+   "relevant_passages": [
+    "each answer carries a Sunset header with the end date"
+   ],
+   "expected_answer": "It announces the end date of an API version during its last six months."
+  },
+  {
+   "id": "dev-rare-term-8",
+   "question": "poisoned message partition",
+   "category": "rare_term",
+   "difficulty": "hard",
+   "relevance": {
+    "runbooks/queue-backlog.md": 2
+   },
+   "relevant_passages": [
+    "a poisoned message that fails again and again blocks its partition"
+   ],
+   "expected_answer": "Move it to the dead-letter topic with haldenctl queue park."
+  },
+  {
+   "id": "dev-long-1",
+   "question": "Our nightly import has been failing for a few hours now because several of our workers update the same customer record at the same moment and the API rejects some of the calls. Is it safe to simply repeat those calls, or could we end up with data written twice?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "errors/hld-5090.md": 2
+   },
+   "relevant_passages": [
+    "Nothing was written for the rejected request"
+   ],
+   "expected_answer": "It is safe to repeat them, because nothing was written for the rejected request."
+  },
+  {
+   "id": "dev-long-2",
+   "question": "I am planning to spend part of the winter at my sister's place in Canada and would like to keep working from there for about two weeks. I have already spoken with my team. How many days are allowed and how early do I need to tell someone?",
+   "category": "long",
+   "difficulty": "hard",
+   "relevance": {
+    "people/remote-work.md": 2,
+    "people/annual-leave.md": 0
+   },
+   "relevant_passages": [
+    "15 days elsewhere"
+   ],
+   "expected_answer": "15 days per year outside the European Economic Area, and the people team needs three weeks notice."
+  },
+  {
+   "id": "dev-long-3",
+   "question": "We released a new version this morning that wrote wrong prices into the orders table before we noticed. The old version of the code is running again, but the wrong numbers are still in the database. What is the right way to repair the table?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "platform/rollback.md": 2,
+    "data/backups.md": 1
+   },
+   "relevant_passages": [
+    "who can restore single tables to any point in the last seven days"
+   ],
+   "expected_answer": "Stop the writers and contact the data team, who can restore single tables to any point in the last seven days."
+  },
+  {
+   "id": "dev-long-4",
+   "question": "A customer on our smallest plan complains that nobody has replied to a question sent yesterday afternoon through the help centre. Before I answer I would like to know how quickly we have promised to react for that plan and whether calling us would have been an option.",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "support/contact.md": 2,
+    "product/plans.md": 1
+   },
+   "relevant_passages": [
+    "Customers on the Starter plan get a first answer within two working days"
+   ],
+   "expected_answer": "Within two working days; phone support exists only for Scale customers."
+  },
+  {
+   "id": "dev-long-5",
+   "question": "During the audit we were asked to prove that only people who still need it can reach production and that somebody checks this regularly, including for the freelancers who help us in the summer. Which process covers this and how often does it happen?",
+   "category": "long",
+   "difficulty": "hard",
+   "relevance": {
+    "security/access-reviews.md": 2
+   },
+   "relevant_passages": [
+    "Contractors are reviewed monthly instead of quarterly"
+   ],
+   "expected_answer": "Access reviews take place every quarter, and monthly for contractors."
+  },
+  {
+   "id": "dev-long-6",
+   "question": "One of our dashboards takes almost a minute to open since the team added many more charts for the management meeting. Everything else in the product is fast. What can we do to make it open faster without removing the charts?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "support/slow-dashboard.md": 2
+   },
+   "relevant_passages": [
+    "Split it into tabs, shorten the period or switch on sampled mode"
+   ],
+   "expected_answer": "Split it into tabs, shorten the period or switch on sampled mode."
+  },
+  {
+   "id": "dev-long-7",
+   "question": "I need to remove a field that nobody uses any more from a table that is read by a service with many instances. I am worried that instances that still run the old code will crash while the new version is being rolled out. In which order should I do this?",
+   "category": "long",
+   "difficulty": "hard",
+   "relevance": {
+    "data/schema-changes.md": 2,
+    "platform/rollback.md": 1
+   },
+   "relevant_passages": [
+    "Dropping a column takes two releases"
+   ],
+   "expected_answer": "In two releases: first stop reading and writing the column, then remove it."
+  },
+  {
+   "id": "dev-long-8",
+   "question": "My colleague found one of our API keys in a public repository this morning. Normally we keep the old and the new one active side by side for a while so nothing breaks. Should we do the same thing in this case or handle it differently?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "security/api-key-rotation.md": 2
+   },
+   "relevant_passages": [
+    "Revoke it immediately without an overlap window"
+   ],
+   "expected_answer": "Revoke it immediately without an overlap window and open an incident of severity 2."
+  },
+  {
+   "id": "dev-ambiguous-1",
+   "question": "certificate expired",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "security/tls-certificates.md": 2,
+    "runbooks/certificate-expiry.md": 2,
+    "errors/hld-4031.md": 1
+   },
+   "relevant_passages": [
+    "A certificate that has expired is not served any more"
+   ],
+   "expected_answer": "It depends on whether it is a customer domain or an internal certificate."
+  },
+  {
+   "id": "dev-ambiguous-2",
+   "question": "rotate secrets",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "security/api-key-rotation.md": 2,
+    "security/webhook-signing-secrets.md": 2,
+    "security/password-manager.md": 1
+   },
+   "relevant_passages": [
+    "Signing secrets are rotated from the webhook settings page"
+   ],
+   "expected_answer": "API keys and webhook signing secrets have separate rotation procedures."
+  },
+  {
+   "id": "dev-ambiguous-3",
+   "question": "how long are backups kept",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "data/backups.md": 2,
+    "product/deletion.md": 1,
+    "data/retention.md": 1
+   },
+   "relevant_passages": [
+    "nightly copies are kept for 90 days"
+   ],
+   "expected_answer": "Nightly copies are kept for 90 days."
+  },
+  {
+   "id": "dev-ambiguous-4",
+   "question": "leave",
+   "category": "ambiguous",
+   "difficulty": "hard",
+   "relevance": {
+    "people/annual-leave.md": 2,
+    "people/parental-leave.md": 2,
+    "people/sick-leave.md": 2,
+    "people/offboarding.md": 1
+   },
+   "relevant_passages": [
+    "Everybody has 25 days of paid leave per calendar year"
+   ],
+   "expected_answer": "There are annual, sick and parental leave."
+  },
+  {
+   "id": "dev-ambiguous-5",
+   "question": "limits",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "errors/hld-4290.md": 2,
+    "product/plans.md": 2
+   },
+   "relevant_passages": [
+    "Every API key may send 600 requests per minute"
+   ],
+   "expected_answer": "There are API rate limits and plan limits."
+  },
+  {
+   "id": "dev-ambiguous-6",
+   "question": "retries",
+   "category": "ambiguous",
+   "difficulty": "hard",
+   "relevance": {
+    "errors/hld-4290.md": 1,
+    "product/webhooks.md": 2,
+    "errors/hld-5090.md": 2,
+    "platform/kestrel-gateway.md": 1
+   },
+   "relevant_passages": [
+    "tried again with growing pauses for 24 hours"
+   ],
+   "expected_answer": "Webhooks are tried again for 24 hours."
+  },
+  {
+   "id": "dev-ambiguous-7",
+   "question": "sign-in does not work",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "support/login-problems.md": 2,
+    "product/sso.md": 1,
+    "security/break-glass.md": 1
+   },
+   "relevant_passages": [
+    "Ask first whether the account uses single sign-on"
+   ],
+   "expected_answer": "Check first whether the account uses single sign-on."
+  },
+  {
+   "id": "dev-ambiguous-8",
+   "question": "deleting data",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "product/deletion.md": 2,
+    "data/retention.md": 2
+   },
+   "relevant_passages": [
+    "A deleted project stays in the bin for 30 days"
+   ],
+   "expected_answer": "Deleted projects can be restored for 30 days."
+  },
+  {
+   "id": "dev-no-answer-1",
+   "question": "What is the dress code in the Oslo office?",
+   "category": "no_answer",
+   "difficulty": "easy",
+   "answerable": false
+  },
+  {
+   "id": "dev-no-answer-2",
+   "question": "Which programming language is Kestrel written in?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  },
+  {
+   "id": "dev-no-answer-3",
+   "question": "How do I book a meeting room?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  },
+  {
+   "id": "dev-no-answer-4",
+   "question": "What does error HLD-7777 mean?",
+   "category": "no_answer",
+   "difficulty": "hard",
+   "answerable": false
+  },
+  {
+   "id": "dev-no-answer-5",
+   "question": "Do you offer a discount for non-profit organisations?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  },
+  {
+   "id": "dev-no-answer-6",
+   "question": "How many days of leave do we get for moving house?",
+   "category": "no_answer",
+   "difficulty": "hard",
+   "answerable": false
+  },
+  {
+   "id": "dev-no-answer-7",
+   "question": "How do I bake sourdough bread?",
+   "category": "no_answer",
+   "difficulty": "easy",
+   "answerable": false
+  },
+  {
+   "id": "dev-no-answer-8",
+   "question": "Can customers host the product on their own servers?",
+   "category": "no_answer",
+   "difficulty": "medium",
+   "answerable": false
+  }
+ ]
+}

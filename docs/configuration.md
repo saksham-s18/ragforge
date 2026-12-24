@@ -71,7 +71,7 @@ are the development defaults.
 | `RAGFORGE_QDRANT_VECTOR_DIMENSION` | `64` | Configured vector dimensionality for Qdrant collection |
 | `RAGFORGE_EMBEDDING_PROVIDER` | `deterministic` | Embedding provider identifier ('deterministic' or 'fastembed') |
 | `RAGFORGE_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Embedding model name or identifier (e.g. BAAI/bge-small-en-v1.5) |
-| `RAGFORGE_EMBEDDING_CACHE_DIR` | (unset) | Optional local cache directory for embedding models |
+| `RAGFORGE_EMBEDDING_CACHE_DIR` | (unset) | Optional local cache directory for embedding and reranking models |
 | `RAGFORGE_EMBEDDING_THREADS` | (unset) | CPU threads per embedding model (default: the container's CPU quota, or all CPUs without one). Set it where several processes share a host without quotas |
 | `GROQ_API_KEY` | (unset) | Groq API key for primary LLM generation |
 | `OPENAI_API_KEY` | (unset) | OpenAI API key for fallback LLM generation |
@@ -85,16 +85,19 @@ are the development defaults.
 | `RAGFORGE_INDEXING_BATCH_SIZE` | `32` | Default batch size for chunk embedding and upserting |
 | `RAGFORGE_INDEX_STATE_FILE` | `.ragforge/index_state.json` | Path to JSON file tracking document indexing state and content hashes |
 | `RAGFORGE_RERANKING_ENABLED` | `False` | Whether retrieval reranking is enabled before context assembly |
-| `RAGFORGE_RERANKER_PROVIDER` | `deterministic` | Reranker provider identifier (e.g. deterministic) |
-| `RAGFORGE_RERANK_CANDIDATE_K` | `20` | Number of candidate chunks to retrieve from vector store before reranking |
+| `RAGFORGE_RERANKER_PROVIDER` | `deterministic` | Reranker: cross_encoder (a local transformer model, see docs/evaluation.md) or deterministic (word overlap, for tests) |
+| `RAGFORGE_RERANKER_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | FastEmbed cross-encoder of the cross_encoder reranker. It uses the cache directory and threads of the embedding model |
+| `RAGFORGE_RERANKER_WEIGHT` | `0.5` | Share of the cross-encoder in the final score; the rest is the retrieval score (1 = the model alone decides) |
+| `RAGFORGE_RERANK_TIMEOUT_SECONDS` | `5.0` | Longest wait for the reranker; then the retrieval order is used |
+| `RAGFORGE_RERANK_CANDIDATE_K` | `20` | Best retrieved chunks given to the reranker; its cost grows with them |
 | `RAGFORGE_RERANK_TOP_K` | `5` | Final number of top reranked chunks to select for RAG context |
 | `RAGFORGE_HYBRID_ENABLED` | `False` | Enable hybrid retrieval (dense + lexical BM25 with score fusion) |
 | `RAGFORGE_DEFAULT_SEARCH_STRATEGY` | `dense` | Default retrieval search strategy when omitted from requests ('dense', 'sparse', or 'hybrid') |
 | `RAGFORGE_LEXICAL_INDEX_FILE` | `.ragforge/lexical_index.json` | Path to JSON file persisting lexical BM25 index state and chunks |
-| `RAGFORGE_FUSION_STRATEGY` | `rrf` | Fusion strategy identifier for multi-channel retrieval (currently 'rrf') |
+| `RAGFORGE_FUSION_STRATEGY` | `rrf` | How hybrid retrieval combines both channels: rrf (reciprocal ranks) or relative_score (scores scaled to 0..1 per query) |
 | `RAGFORGE_RRF_K` | `60` | Rank smoothing constant k for reciprocal rank fusion |
-| `RAGFORGE_RRF_DENSE_WEIGHT` | `1.0` | Weight multiplier for dense retrieval scores in RRF |
-| `RAGFORGE_RRF_LEXICAL_WEIGHT` | `1.0` | Weight multiplier for lexical retrieval scores in RRF |
+| `RAGFORGE_RRF_DENSE_WEIGHT` | `1.0` | Weight of the dense channel in hybrid fusion (both strategies) |
+| `RAGFORGE_RRF_LEXICAL_WEIGHT` | `1.0` | Weight of the lexical channel in hybrid fusion (both strategies) |
 | `RAGFORGE_LEXICAL_RANKING` | `weighted` | PostgreSQL full-text ranking for tenant lexical search: weighted (word rarity, frequency and proximity), ts_rank_cd (cover density, proximity-aware), ts_rank (frequency only) or two_stage (ts_rank pre-selects lexical_rerank_candidates, ts_rank_cd orders them). Tenant/generation filtering is identical for all |
 | `RAGFORGE_LEXICAL_RANK_NORMALIZATION` | `0` | PostgreSQL ts_rank/ts_rank_cd normalization bit mask (0 = none) |
 | `RAGFORGE_LEXICAL_RERANK_CANDIDATES` | `200` | Matches ordered by proximity in the two_stage and weighted lexical ranking |
