@@ -15,9 +15,15 @@ COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 # The embedding model is part of the release: no download at startup, no runtime
 # dependency on a model hub, and every replica embeds with identical weights.
+# RERANKER_MODEL (e.g. Xenova/ms-marco-MiniLM-L-6-v2, 80 MB) adds the model that
+# RAGFORGE_RERANKER_PROVIDER=cross_encoder needs.
 ARG EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+ARG RERANKER_MODEL=
 RUN .venv/bin/python -c "import sys; from fastembed import TextEmbedding; \
 TextEmbedding(sys.argv[1], cache_dir='/models')" "$EMBEDDING_MODEL" \
+ && if [ -n "$RERANKER_MODEL" ]; then .venv/bin/python -c "import sys; \
+from fastembed.rerank.cross_encoder import TextCrossEncoder; \
+TextCrossEncoder(sys.argv[1], cache_dir='/models')" "$RERANKER_MODEL"; fi \
  && chmod -R a+rX /models
 
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14

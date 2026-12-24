@@ -119,6 +119,15 @@ def _api_issues(settings: Settings) -> list[ConfigIssue]:
         issues.append(
             ConfigIssue(f"{provider.upper()}_API_KEY", "is required by the primary LLM provider")
         )
+    if settings.reranking_enabled and settings.reranker_provider == "deterministic":
+        issues.append(
+            ConfigIssue(
+                "RAGFORGE_RERANKER_PROVIDER",
+                "is 'deterministic', which orders by word overlap and lowered ranking quality "
+                "in every evaluation; use 'cross_encoder' or disable reranking",
+                "warning",
+            )
+        )
     if settings.metrics_token is None:
         issues.append(
             ConfigIssue("RAGFORGE_METRICS_TOKEN", "is unset: /metrics is disabled", "warning")

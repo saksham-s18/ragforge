@@ -1,15 +1,16 @@
 import logging
 from typing import Any
 
+from ragforge.core.metrics import PipelineMetrics
 from ragforge.domain.enums import SearchStrategy
 from ragforge.domain.models import (
     GenerationRequest,
     RAGResponse,
-    RetrievedChunk,
     SourceReference,
     TenantContext,
 )
 from ragforge.ports.reranker import BaseReranker
+from ragforge.services.context import ContextSelection, ContextSelector
 from ragforge.services.llm_router import LLMRouter
 from ragforge.services.prompt import PromptBuilder
 from ragforge.services.retrieval import RetrievalService
@@ -34,6 +35,8 @@ class RAGGenerationService:
         default_temperature: float = 0.0,
         default_max_tokens: int | None = 1024,
         hybrid_candidate_k: int = 20,
+        rerank_timeout_seconds: float | None = None,
+        metrics: PipelineMetrics | None = None,
     ) -> None:
         """Initialize the RAG generation service.
 
@@ -49,39 +52,23 @@ class RAGGenerationService:
             default_temperature: Default sampling temperature for generation.
             default_max_tokens: Default maximum output tokens to produce.
             hybrid_candidate_k: Candidate pool size retrieved from hybrid channels.
+            rerank_timeout_seconds: Longest wait for the reranker before the retrieval order
+                is used instead (default: unlimited).
+            metrics: Recorder of reranking latency and failures.
         """
-        self._retrieval_service = retrieval_service
+        self._context_selector = ContextSelector(
+            retrieval_service,
+            reranker if reranking_enabled is not False else None,
+            rerank_candidate_k=candidate_k,
+            hybrid_candidate_k=hybrid_candidate_k,
+            rerank_timeout_seconds=rerank_timeout_seconds,
+            metrics=metrics,
+        )
         self._llm_router = llm_router
         self._prompt_builder = prompt_builder or PromptBuilder()
-        self._reranker = reranker
-        if reranking_enabled is not None:
-            self._reranking_enabled = reranking_enabled
-        else:
-            self._reranking_enabled = reranker is not None
-        self._candidate_k = candidate_k
         self._default_top_k = default_top_k
         self._default_temperature = default_temperature
         self._default_max_tokens = default_max_tokens
-        self._hybrid_candidate_k = hybrid_candidate_k
-
-    @staticmethod
-    def _restrict_to_candidates(
-        selected: list[RetrievedChunk],
-        candidates: list[RetrievedChunk],
-    ) -> list[RetrievedChunk]:
-        """Guarantee context/citations come only from the retrieved (authorized) set.
-
-        A reranker may reorder or rescore but must never introduce chunks; anything not in
-        the candidate set is dropped so it can reach neither the prompt nor the citations.
-        """
-        allowed = {c.chunk.id for c in candidates}
-        kept = [c for c in selected if c.chunk.id in allowed]
-        if len(kept) != len(selected):
-            logger.error(
-                "Dropped %d post-retrieval chunk(s) not present in the retrieved candidate set.",
-                len(selected) - len(kept),
-            )
-        return kept
 
     async def generate_answer(
         self,
@@ -124,86 +111,53 @@ class RAGGenerationService:
         if not cleaned_question:
             raise ValueError("Question cannot be empty or whitespace.")
 
-        effective_top_k = top_k if top_k is not None else self._default_top_k
-        effective_temp = temperature if temperature is not None else self._default_temperature
-        effective_max_tokens = max_tokens if max_tokens is not None else self._default_max_tokens
-
-        use_reranking = self._reranking_enabled and (self._reranker is not None)
-        is_hybrid = search_strategy == SearchStrategy.HYBRID
-
-        # 1. Determine candidate retrieval depth
-        if is_hybrid and use_reranking:
-            hybrid_target = candidate_k if candidate_k is not None else self._hybrid_candidate_k
-            rerank_target = (
-                candidate_k
-                if candidate_k is not None
-                else (
-                    self._candidate_k
-                    if self._candidate_k is not None
-                    else max(effective_top_k * 4, 20)
-                )
-            )
-            retrieval_k = max(effective_top_k, hybrid_target, rerank_target)
-        elif is_hybrid:
-            hybrid_target = candidate_k if candidate_k is not None else self._hybrid_candidate_k
-            retrieval_k = max(effective_top_k, hybrid_target)
-        elif use_reranking:
-            rerank_target = (
-                candidate_k
-                if candidate_k is not None
-                else (
-                    self._candidate_k
-                    if self._candidate_k is not None
-                    else max(effective_top_k * 4, 20)
-                )
-            )
-            retrieval_k = max(effective_top_k, rerank_target)
-        else:
-            retrieval_k = effective_top_k
-
-        logger.info(
-            "Executing RAG generation (question_chars=%d, retrieval_k=%d, top_k=%d, reranking=%s)",
-            len(cleaned_question),
-            retrieval_k,
-            effective_top_k,
-            use_reranking,
+        # 1. Retrieve candidates, rerank them if configured, keep the best
+        selection = await self._context_selector.select(
+            cleaned_question,
+            top_k if top_k is not None else self._default_top_k,
+            candidate_k=candidate_k,
+            filters=filters,
+            score_threshold=score_threshold,
+            search_strategy=search_strategy,
+            tenant=tenant,
+        )
+        return await self.answer_from_context(
+            cleaned_question,
+            selection,
+            top_k=top_k,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            model=model,
         )
 
-        # 2. Retrieve candidates via RetrievalService
-        retrieve_kwargs: dict[str, Any] = {
-            "query": cleaned_question,
-            "top_k": retrieval_k,
-            "filters": filters,
-            "score_threshold": score_threshold,
-        }
-        if search_strategy is not None:
-            retrieve_kwargs["search_strategy"] = search_strategy
-        if tenant is not None:
-            retrieve_kwargs["tenant"] = tenant
-        retrieved_items = await self._retrieval_service.retrieve(**retrieve_kwargs)
+    async def answer_from_context(
+        self,
+        question: str,
+        selection: ContextSelection,
+        *,
+        top_k: int | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        model: str | None = None,
+    ) -> RAGResponse:
+        """Generate an answer from already selected context (second half of an answer).
 
-        # 3. Downstream Reranker (Stage 10) or candidate slicing
-        if use_reranking:
-            assert self._reranker is not None
-            logger.debug(
-                "Passing %d candidates to reranker (target top_k=%d)",
-                len(retrieved_items),
-                effective_top_k,
-            )
-            reranked_chunks = await self._reranker.rerank(
-                query=cleaned_question,
-                chunks=retrieved_items,
-                top_k=effective_top_k,
-            )
-            final_chunks = reranked_chunks[:effective_top_k]
-            logger.debug("Selected %d top chunk(s) after reranking", len(final_chunks))
-        else:
-            final_chunks = retrieved_items[:effective_top_k]
-            logger.debug("Selected %d context chunk(s) without reranking", len(final_chunks))
+        Raises:
+            LLMError: When all eligible LLM providers fail to generate an answer.
+        """
+        cleaned_question = question.strip()
+        effective_temp = temperature if temperature is not None else self._default_temperature
+        effective_max_tokens = max_tokens if max_tokens is not None else self._default_max_tokens
+        final_chunks, retrieved_items = selection.chunks, selection.candidates
+        logger.info(
+            "Selected context (question_chars=%d, candidates=%d, context=%d, reranked=%s)",
+            len(cleaned_question),
+            len(retrieved_items),
+            len(final_chunks),
+            selection.reranked,
+        )
 
-        final_chunks = self._restrict_to_candidates(final_chunks, retrieved_items)
-
-        # 4. Build application-managed source references (preserving provenance and scores)
+        # 2. Build application-managed source references (preserving provenance and scores)
         sources: list[SourceReference] = []
         for item in final_chunks:
             chunk = item.chunk
@@ -231,14 +185,14 @@ class RAGGenerationService:
                 )
             )
 
-        # 5. Assemble grounded prompt and deterministic context
+        # 3. Assemble grounded prompt and deterministic context
         system_prompt = self._prompt_builder.build_system_prompt()
         user_prompt = self._prompt_builder.build_user_prompt(
             question=cleaned_question,
             chunks=final_chunks,
         )
 
-        # 6. Formulate generation request
+        # 4. Formulate generation request
         gen_request = GenerationRequest(
             prompt=user_prompt,
             system_prompt=system_prompt,
@@ -251,18 +205,20 @@ class RAGGenerationService:
             },
         )
 
-        # 7. Delegate to LLM provider router
+        # 5. Delegate to LLM provider router
         llm_response = await self._llm_router.generate(gen_request)
 
-        # 8. Return comprehensive RAGResponse
+        # 6. Return comprehensive RAGResponse
         response_metadata: dict[str, Any] = {
             "retrieved_count": len(retrieved_items),
             "context_count": len(final_chunks),
-            "top_k": effective_top_k,
-            "reranked": use_reranking,
+            "top_k": top_k if top_k is not None else self._default_top_k,
+            "reranked": selection.reranked,
         }
-        if use_reranking:
+        if self._context_selector.reranking:
             response_metadata["candidate_count"] = len(retrieved_items)
+        if selection.rerank_failure is not None:
+            response_metadata["rerank_failure"] = selection.rerank_failure
 
         return RAGResponse(
             question=cleaned_question,

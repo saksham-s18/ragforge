@@ -189,7 +189,7 @@ def test_rag_service_hybrid_candidate_k_injection() -> None:
         _env_file=None,
     )
     rag_service = get_rag_service(settings)
-    assert rag_service._hybrid_candidate_k == 35
+    assert rag_service._context_selector.candidate_depth(5, None, SearchStrategy.HYBRID) == 35
 
 
 @pytest.mark.asyncio
@@ -333,10 +333,10 @@ async def test_hybrid_and_reranking_wiring_end_to_end() -> None:
     )
 
     rag_service = get_rag_service(settings)
-    assert rag_service._reranker is not None
-    assert isinstance(rag_service._reranker, DeterministicReranker)
-    assert rag_service._reranking_enabled is True
-    assert rag_service._hybrid_candidate_k == 20
+    selector = rag_service._context_selector
+    assert isinstance(selector._reranker, DeterministicReranker)
+    assert selector.reranking is True
+    assert selector.candidate_depth(5, None, SearchStrategy.HYBRID) == 20
 
     candidates = [
         make_retrieved_chunk(
@@ -356,7 +356,7 @@ async def test_hybrid_and_reranking_wiring_end_to_end() -> None:
     # Replace retrieval service and llm router with mocks for this test
     mock_retrieval = AsyncMock(spec=RetrievalService)
     mock_retrieval.retrieve.return_value = candidates
-    rag_service._retrieval_service = mock_retrieval
+    rag_service._context_selector._retrieval_service = mock_retrieval
 
     llm_provider = MockLLMProvider(answer_text="Hybrid search summary.")
     rag_service._llm_router = LLMRouter(primary_provider=llm_provider)
