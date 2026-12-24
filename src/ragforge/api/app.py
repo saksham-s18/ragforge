@@ -4,13 +4,21 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from ragforge.api.errors import map_domain_exception
+from ragforge.api.limits import RequestBodyLimitMiddleware, RequestLimiter
+from ragforge.api.observability import RequestMetricsMiddleware
 from ragforge.api.routes.health import router as health_router
+from ragforge.api.routes.ingest import metrics_router
+from ragforge.api.routes.ingest import router as ingest_router
 from ragforge.api.routes.query import router as query_router
-from ragforge.core.config import Settings, get_settings
+from ragforge.api.security import validate_api_auth_configuration
+from ragforge.core.config import Settings, get_settings, is_production_like
 from ragforge.core.logging import setup_logging
+from ragforge.core.metrics import PipelineMetrics
+from ragforge.core.production import require_production_config
 from ragforge.domain.exceptions import RAGForgeError
 
 logger = logging.getLogger(__name__)
@@ -19,6 +27,12 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan context manager handling startup and shutdown cleanup."""
+    app_settings = getattr(app.state, "settings", None)
+    if isinstance(app_settings, Settings):
+        # Fail closed at startup: production-like servers never boot without a usable
+        # API credential source (raises ConfigurationError, aborting startup).
+        validate_api_auth_configuration(app_settings)
+        require_production_config(app_settings, "api")
     yield
     # Shutdown: Release any application-scoped closables
     closables = getattr(app.state, "_closables", [])
@@ -51,16 +65,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     setup_logging(app_settings)
 
+    # The interactive docs and the schema describe every endpoint to anyone who asks.
+    expose_docs = app_settings.debug or not is_production_like(app_settings.env)
     app = FastAPI(
         title=app_settings.app_name,
         version="0.1.0",
         description="Production-oriented Agentic RAG Platform",
-        docs_url="/docs" if app_settings.debug or app_settings.env != "production" else None,
-        redoc_url="/redoc" if app_settings.debug or app_settings.env != "production" else None,
+        docs_url="/docs" if expose_docs else None,
+        redoc_url="/redoc" if expose_docs else None,
+        openapi_url="/openapi.json" if expose_docs else None,
         lifespan=lifespan,
     )
 
     app.state.settings = app_settings
+    app.state.request_limiter = RequestLimiter(app_settings)
+    app.state.metrics = PipelineMetrics()
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_bytes=app_settings.max_request_body_bytes,
+        timeout_seconds=app_settings.request_body_timeout_seconds,
+    )
+    app.add_middleware(RequestMetricsMiddleware, metrics=app.state.metrics)  # outermost
 
     if settings is not None:
         app.dependency_overrides[get_settings] = lambda: app_settings
@@ -76,6 +101,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return JSONResponse(status_code=status_code, content={"detail": detail})
 
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # FastAPI's default echoes the rejected input: megabytes of document text, or
+        # characters that cannot be encoded in the response at all (a 500).
+        errors = [
+            {
+                "type": error["type"],
+                "loc": [str(part).encode("utf-8", "replace").decode() for part in error["loc"]],
+                "msg": error["msg"],
+            }
+            for error in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": errors}
+        )
+
     @app.exception_handler(ValueError)
     async def handle_value_error(_request: Request, exc: ValueError) -> JSONResponse:
         logger.error("Unhandled configuration/validation error at API boundary: %s", exc)
@@ -86,6 +129,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Register routes
     app.include_router(health_router)
+    app.include_router(metrics_router)
     app.include_router(query_router, prefix=app_settings.api_v1_prefix)
+    app.include_router(ingest_router, prefix=app_settings.api_v1_prefix)
 
     return app

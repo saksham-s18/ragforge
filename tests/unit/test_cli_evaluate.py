@@ -501,7 +501,7 @@ async def test_cli_evaluate_in_memory_hybrid_ignores_stale_lexical_file(
             assert isinstance(lexical, BM25LexicalIndex)
             # Must NOT load the stale file
             assert lexical.index_file is None
-            assert lexical.count() == 0
+            assert await lexical.count() == 0
             assert "stale" not in lexical._inverted_index
     finally:
         get_settings.cache_clear()

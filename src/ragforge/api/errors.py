@@ -4,6 +4,10 @@ import logging
 
 from fastapi import status
 
+from ragforge.adapters.postgres.exceptions import (
+    PostgresConcurrencyError,
+    PostgresConnectionError,
+)
 from ragforge.domain.exceptions import (
     AllLLMProvidersFailedError,
     ConfigurationError,
@@ -20,6 +24,10 @@ from ragforge.domain.exceptions import (
     RAGForgeError,
     RAGGenerationError,
     RerankingError,
+    RetrievalConsistencyError,
+    TenantBacklogExceededError,
+    TenantQuotaExceededError,
+    TenantScopeError,
     VectorDimensionMismatchError,
     VectorStoreConnectionError,
     VectorStoreError,
@@ -28,6 +36,28 @@ from ragforge.domain.exceptions import (
 logger = logging.getLogger(__name__)
 
 _EXCEPTION_MAPPINGS: list[tuple[type[RAGForgeError], int, str]] = [
+    (
+        # Deliberately generic: never reveal whether the collection exists for another tenant.
+        TenantScopeError,
+        status.HTTP_404_NOT_FOUND,
+        "Collection not found.",
+    ),
+    (
+        TenantBacklogExceededError,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too many documents are waiting to be indexed; retry later.",
+    ),
+    (
+        TenantQuotaExceededError,
+        status.HTTP_403_FORBIDDEN,
+        "Tenant storage quota reached.",
+    ),
+    (
+        # Serving generation switched repeatedly mid-request: transient, safe to retry.
+        RetrievalConsistencyError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "Collection is switching index generations; retry the request.",
+    ),
     (
         DocumentNotFoundError,
         status.HTTP_404_NOT_FOUND,
@@ -102,6 +132,18 @@ _EXCEPTION_MAPPINGS: list[tuple[type[RAGForgeError], int, str]] = [
         ConfigurationError,
         status.HTTP_500_INTERNAL_SERVER_ERROR,
         "Application configuration error.",
+    ),
+    (
+        # Deadlock / lock timeout / serialization failure: the transaction was rolled back
+        # whole, nothing was acknowledged, and an identical retry is safe (M1.7).
+        PostgresConcurrencyError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "Request conflicted with a concurrent operation; retry the request.",
+    ),
+    (
+        PostgresConnectionError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "Database is currently unavailable.",
     ),
     (
         PersistenceError,

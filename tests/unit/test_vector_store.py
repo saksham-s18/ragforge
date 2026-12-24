@@ -41,7 +41,7 @@ async def test_vector_store_upsert_and_get() -> None:
     chunk = _create_chunk(dense_vector=[1.0, 0.0, 0.0])
 
     await store.upsert([chunk])
-    assert store.count() == 1
+    assert await store.count() == 1
     assert len(store) == 1
 
     retrieved = await store.get(chunk.id)
@@ -71,7 +71,7 @@ async def test_vector_store_upsert_overwrite() -> None:
     )
     await store.upsert([updated_chunk])
 
-    assert store.count() == 1
+    assert await store.count() == 1
     retrieved = await store.get(chunk.id)
     assert retrieved is not None
     assert retrieved.content == "Updated version"
@@ -86,11 +86,11 @@ async def test_vector_store_delete_by_chunk_id() -> None:
     c2 = _create_chunk(dense_vector=[0.0, 1.0])
 
     await store.upsert([c1, c2])
-    assert store.count() == 2
+    assert await store.count() == 2
 
     deleted = await store.delete_by_chunk_id(c1.id)
     assert deleted is True
-    assert store.count() == 1
+    assert await store.count() == 1
     assert await store.get(c1.id) is None
     assert await store.get(c2.id) is not None
 
@@ -110,10 +110,10 @@ async def test_vector_store_delete_by_document_id() -> None:
     c3 = _create_chunk(dense_vector=[0.0, 1.0], document_id=doc_id_2)
 
     await store.upsert([c1, c2, c3])
-    assert store.count() == 3
+    assert await store.count() == 3
 
     await store.delete_by_document_id(doc_id_1)
-    assert store.count() == 1
+    assert await store.count() == 1
     assert await store.get(c1.id) is None
     assert await store.get(c2.id) is None
     assert await store.get(c3.id) is not None
@@ -127,10 +127,10 @@ async def test_vector_store_clear() -> None:
     c2 = _create_chunk(dense_vector=[0.0, 1.0])
 
     await store.upsert([c1, c2])
-    assert store.count() == 2
+    assert await store.count() == 2
 
     await store.clear()
-    assert store.count() == 0
+    assert await store.count() == 0
     assert len(store) == 0
 
 

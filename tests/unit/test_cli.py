@@ -163,7 +163,7 @@ def test_cli_index_with_hybrid_enabled_persists_lexical_index(
 
         # Independent API process loading from persisted file has the indexed chunks
         api_lexical = BM25LexicalIndex(index_file=lexical_file)
-        assert api_lexical.count() >= 1
+        assert asyncio.run(api_lexical.count()) >= 1
         results = asyncio.run(api_lexical.search("orchestration", top_k=5))
         assert len(results) >= 1
         assert "Kubernetes" in results[0].chunk.content
@@ -188,7 +188,7 @@ def test_cli_api_lifecycle_live_reload(
 
     # API process starts first with empty lexical index file
     api_lexical = BM25LexicalIndex(index_file=lexical_file)
-    assert api_lexical.count() == 0
+    assert asyncio.run(api_lexical.count()) == 0
 
     monkeypatch.setenv("RAGFORGE_HYBRID_ENABLED", "true")
     get_settings.cache_clear()
@@ -212,7 +212,7 @@ def test_cli_api_lifecycle_live_reload(
         results = asyncio.run(api_lexical.search("sidecar", top_k=5))
         assert len(results) == 1
         assert "Istio" in results[0].chunk.content
-        assert api_lexical.count() == 1
+        assert asyncio.run(api_lexical.count()) == 1
     finally:
         get_settings.cache_clear()
 

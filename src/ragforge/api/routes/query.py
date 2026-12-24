@@ -1,15 +1,22 @@
+import asyncio
 import logging
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, model_validator
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
-from ragforge.api.dependencies import get_rag_service
+from ragforge.api.dependencies import get_api_credential_service, get_rag_service
 from ragforge.api.errors import map_domain_exception
+from ragforge.api.limits import RequestLimiter
+from ragforge.api.security import authenticate_request, effective_settings, request_limiter
+from ragforge.api.validation import single_line_text, storable_text
 from ragforge.core.config import Settings, get_settings
-from ragforge.domain.enums import SearchStrategy
+from ragforge.domain.enums import ApiScope, SearchStrategy
 from ragforge.domain.exceptions import RAGForgeError
-from ragforge.domain.models import SourceReference
+from ragforge.domain.models import SourceReference, TenantContext
+from ragforge.services.api_credentials import ApiCredentialService
+from ragforge.services.distributed_ingestion import derive_collection_uuid
 from ragforge.services.rag import RAGGenerationService
 
 logger = logging.getLogger(__name__)
@@ -20,7 +27,7 @@ router = APIRouter(tags=["Query"])
 class QueryRequest(BaseModel):
     """Input payload for RAG question-answering endpoint."""
 
-    question: str = Field(
+    question: Annotated[str, AfterValidator(storable_text)] = Field(
         ...,
         description="User question to answer against indexed document context",
         min_length=1,
@@ -49,6 +56,22 @@ class QueryRequest(BaseModel):
         default=None,
         description="Optional retrieval search strategy ('dense', 'sparse', 'hybrid'). "
         "Defaults to dense.",
+    )
+    collection_id: UUID | None = Field(
+        default=None,
+        description=(
+            "Collection to search, within the tenant of the presented API key. Never selects "
+            "the tenant: a collection of another tenant is reported as not found."
+        ),
+    )
+    collection_name: Annotated[str, AfterValidator(single_line_text)] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "Logical collection name (resolved within the API key's tenant); defaults to the "
+            "configured Qdrant collection name. Ignored when collection_id is given."
+        ),
     )
 
     @model_validator(mode="after")
@@ -81,14 +104,44 @@ class QueryResponse(BaseModel):
 )
 async def query_documents(
     payload: QueryRequest,
+    request: Request,
     rag_service: Annotated[RAGGenerationService, Depends(get_rag_service)],
     settings: Annotated[Settings, Depends(get_settings)],
+    credentials: Annotated[ApiCredentialService | None, Depends(get_api_credential_service)],
 ) -> QueryResponse:
-    """Execute retrieval-augmented answer synthesis for a user question."""
+    """Execute retrieval-augmented answer synthesis for a user question.
+
+    With tenant API keys configured, the tenant comes exclusively from ``X-API-Key`` and
+    retrieval, context and citations are confined to that tenant's collection. Without
+    keys (development/test only; production refuses with 503) the legacy single-tenant
+    index is queried, which never contains tenant-scoped content.
+    """
+    app_settings = effective_settings(request, settings)
+    principal = await authenticate_request(request, app_settings, credentials, ApiScope.QUERY)
+    tenant_id = principal.tenant_id if principal is not None else None
+    tenant_context: TenantContext | None = None
+    if tenant_id is not None:
+        collection_id = payload.collection_id or derive_collection_uuid(
+            tenant_id,
+            (payload.collection_name or app_settings.qdrant_collection).strip(),
+        )
+        tenant_context = TenantContext(tenant_id=tenant_id, collection_id=collection_id)
+    elif payload.collection_id is not None or payload.collection_name is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Collection-scoped queries require API key authentication.",
+        )
+
     if not payload.question.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Question cannot be empty or whitespace.",
+        )
+
+    if len(payload.question) > app_settings.max_question_chars:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Question exceeds {app_settings.max_question_chars} characters.",
         )
 
     if (
@@ -103,14 +156,29 @@ async def query_documents(
             ),
         )
 
+    limiter = request_limiter(request) or RequestLimiter(app_settings)
     try:
-        rag_response = await rag_service.generate_answer(
-            question=payload.question,
-            top_k=payload.top_k,
-            candidate_k=payload.candidate_k,
-            score_threshold=payload.score_threshold,
-            search_strategy=payload.search_strategy,
-        )
+        async with (
+            limiter.query_slot(tenant_id),
+            asyncio.timeout(app_settings.query_timeout_seconds),
+        ):
+            if tenant_context is None:
+                rag_response = await rag_service.generate_answer(
+                    question=payload.question,
+                    top_k=payload.top_k,
+                    candidate_k=payload.candidate_k,
+                    score_threshold=payload.score_threshold,
+                    search_strategy=payload.search_strategy,
+                )
+            else:
+                rag_response = await rag_service.generate_answer(
+                    question=payload.question,
+                    top_k=payload.top_k,
+                    candidate_k=payload.candidate_k,
+                    score_threshold=payload.score_threshold,
+                    search_strategy=payload.search_strategy,
+                    tenant=tenant_context,
+                )
         return QueryResponse(
             answer=rag_response.answer,
             sources=rag_response.sources,
@@ -120,20 +188,28 @@ async def query_documents(
     except RAGForgeError as exc:
         status_code, detail = map_domain_exception(exc)
         logger.error(
-            "RAG query failed (%s, status=%d): %s",
+            "RAG query failed (%s, status=%d)",
             type(exc).__name__,
             status_code,
-            exc,
         )
         raise HTTPException(
             status_code=status_code,
             detail=detail,
         ) from exc
+    except HTTPException:
+        raise
+    except TimeoutError as exc:
+        logger.error("RAG query exceeded %.1fs", app_settings.query_timeout_seconds)
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="The query took too long to answer.",
+        ) from exc
     except ValueError as exc:
+        # The text can come from any library underneath: log it, never return it.
         logger.warning("Invalid query request parameter: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+            detail="Invalid query parameters.",
         ) from exc
     except Exception as exc:
         logger.exception("Unexpected error during RAG query: %s", type(exc).__name__)

@@ -44,7 +44,7 @@ class BaseLexicalIndex(ABC):
         """Clear all indexed data from the lexical index."""
 
     @abstractmethod
-    def count(self) -> int:
+    async def count(self) -> int:
         """Return the total number of indexed chunks."""
 
     @abstractmethod
@@ -60,3 +60,7 @@ class BaseLexicalIndex(ABC):
         document_id: UUID,
     ) -> list[Chunk]:
         """Retrieve all indexed chunks associated with a document ID."""
+
+    @abstractmethod
+    async def close(self) -> None:
+        """Release underlying lexical index connections or resources."""

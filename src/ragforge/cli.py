@@ -1,47 +1,116 @@
 import argparse
 import asyncio
+import inspect
+import json
 import logging
+import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
+from uuid import UUID
 
 from qdrant_client import AsyncQdrantClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ragforge.adapters.embedding_space_registry import QdrantEmbeddingSpaceRegistry
 from ragforge.adapters.embeddings import (
     DeterministicEmbeddingProvider,
     FastEmbedProvider,
 )
+from ragforge.adapters.embeddings.factory import (
+    EmbeddingProviderOptions,
+    configured_embedding_space_spec,
+)
 from ragforge.adapters.fusion import ReciprocalRankFusion
+from ragforge.adapters.kafka import (
+    KafkaConsumerGroupBacklogProbe,
+    KafkaEventConsumer,
+    KafkaEventPublisher,
+    KafkaSecurity,
+    KafkaTransportError,
+    ensure_kafka_topics,
+)
 from ragforge.adapters.lexical import BM25LexicalIndex
+from ragforge.adapters.postgres import (
+    PostgresOperations,
+    PostgresUnitOfWork,
+    create_postgres_engine,
+    create_session_factory,
+)
+from ragforge.adapters.postgres.schema import require_current_schema
 from ragforge.adapters.rerankers import DeterministicReranker
 from ragforge.adapters.state import JsonFileIndexStateStore
 from ragforge.adapters.vector_stores import (
     InMemoryVectorStore,
     QdrantVectorStore,
 )
+from ragforge.cli_api_keys import register_parser as register_api_keys_parser
+from ragforge.cli_api_keys import run_api_keys_command
+from ragforge.cli_embeddings import register_parser as register_embeddings_parser
+from ragforge.cli_embeddings import run_embeddings_command
+from ragforge.cli_ops import register_parsers as register_ops_parsers
+from ragforge.cli_ops import run_ops_command
+from ragforge.cli_outbox import register_parser as register_outbox_parser
+from ragforge.cli_outbox import run_outbox_command
 from ragforge.core.config import (
     Settings,
     get_settings,
     resolve_vector_dimension,
     unwrap_secret,
 )
+from ragforge.core.heartbeat import HeartbeatFile
 from ragforge.core.logging import setup_logging
-from ragforge.domain.enums import SearchStrategy
+from ragforge.core.metrics import PipelineMetrics
+from ragforge.core.production import require_production_config
+from ragforge.domain.enums import OutboxEventType, SearchStrategy
 from ragforge.domain.exceptions import (
     DatasetValidationError,
     DocumentNotFoundError,
+    PersistenceError,
     RAGForgeError,
 )
-from ragforge.domain.models import IndexingResult, RetrievalEvaluationReport
+from ragforge.domain.models import (
+    EventEnvelope,
+    IndexingResult,
+    RetrievalEvaluationReport,
+)
 from ragforge.evaluation import EvaluationRunner, load_evaluation_dataset
 from ragforge.ports.embeddings import BaseEmbeddingProvider
 from ragforge.ports.fusion import BaseScoreFusion
 from ragforge.ports.lexical import BaseLexicalIndex
+from ragforge.ports.state import BaseIndexStateStore
 from ragforge.ports.vector_store import BaseVectorStore
+from ragforge.services.distributed_ingestion import (
+    DistributedIngestionService,
+    DistributedIngestReceipt,
+    EmbeddingSpaceProvisioning,
+    derive_collection_uuid,
+    derive_tenant_uuid,
+)
 from ragforge.services.indexing import IndexingService
+from ragforge.services.indexing_worker import DistributedIndexingWorker
+from ragforge.services.outbox_publisher import OutboxPublisher
+from ragforge.services.reconciliation import QdrantReconciliationService, ReconciliationReport
 from ragforge.services.retrieval import RetrievalService
 
 logger = logging.getLogger("ragforge.cli")
+
+
+async def _close_resources(*resources: Any) -> None:
+    """Best-effort, deduplicated close of initialized CLI adapters and clients on shutdown."""
+    seen_ids: set[int] = set()
+    for resource in resources:
+        if resource is None or id(resource) in seen_ids:
+            continue
+        seen_ids.add(id(resource))
+        if hasattr(resource, "close"):
+            try:
+                res = resource.close()
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as exc:
+                logger.warning("Error closing CLI resource during cleanup: %s", exc)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -125,6 +194,29 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=None,
         help="Enable hybrid lexical indexing alongside vector storage.",
+    )
+    index_parser.add_argument(
+        "--distributed",
+        action="store_true",
+        help="Enqueue documents into PostgreSQL + transactional outbox instead of local indexing.",
+    )
+    index_parser.add_argument(
+        "--tenant-id",
+        type=str,
+        default=None,
+        help="Explicit tenant UUID when --distributed is enabled.",
+    )
+    index_parser.add_argument(
+        "--tenant-slug",
+        type=str,
+        default="default",
+        help="Tenant slug used to derive deterministic tenant UUID (default: default).",
+    )
+    index_parser.add_argument(
+        "--collection-id",
+        type=str,
+        default=None,
+        help="Explicit collection UUID when --distributed is enabled.",
     )
     index_parser.add_argument(
         "--log-level",
@@ -234,6 +326,153 @@ def build_parser() -> argparse.ArgumentParser:
         help="Application logging verbosity level.",
     )
 
+    # 'worker' subcommand
+    worker_parser = subparsers.add_parser(
+        "worker",
+        help="Run asynchronous outbox or Kafka indexing workers.",
+    )
+    worker_subparsers = worker_parser.add_subparsers(
+        dest="worker_target",
+        help="Worker role to run (outbox or indexing).",
+    )
+
+    outbox_parser = worker_subparsers.add_parser(
+        "outbox",
+        help="Run PostgreSQL transactional outbox publisher to Kafka.",
+    )
+    outbox_parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Process a single claim/publish cycle and exit.",
+    )
+    outbox_parser.add_argument(
+        "--worker-id",
+        type=str,
+        default=None,
+        help="Explicit worker identifier for lease attribution.",
+    )
+    outbox_parser.add_argument(
+        "--log-level",
+        type=str,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        default=None,
+        help="Application logging verbosity level.",
+    )
+
+    idx_worker_parser = worker_subparsers.add_parser(
+        "indexing",
+        help="Run Kafka distributed indexing worker syncing chunks into Qdrant.",
+    )
+    idx_worker_parser.add_argument(
+        "--provider",
+        type=str,
+        choices=["deterministic", "fastembed"],
+        default=None,
+        help="Embedding provider override.",
+    )
+    idx_worker_parser.add_argument(
+        "--collection",
+        type=str,
+        default=None,
+        help="Target Qdrant collection name (default: from configuration).",
+    )
+    idx_worker_parser.add_argument(
+        "--qdrant-url",
+        type=str,
+        default=None,
+        help="Qdrant server endpoint URL (default: from configuration).",
+    )
+    idx_worker_parser.add_argument(
+        "--worker-id",
+        type=str,
+        default=None,
+        help="Explicit worker identifier.",
+    )
+    idx_worker_parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Poll one batch, process durably, and exit.",
+    )
+    idx_worker_parser.add_argument(
+        "--log-level",
+        type=str,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        default=None,
+        help="Application logging verbosity level.",
+    )
+
+    # 'api-keys' subcommand (managed tenant credentials)
+    register_api_keys_parser(subparsers)
+    register_embeddings_parser(subparsers)
+    register_outbox_parser(subparsers)
+    register_ops_parsers(subparsers)
+
+    # 'reconcile' subcommand
+    reconcile_parser = subparsers.add_parser(
+        "reconcile",
+        help="Detect and optionally repair PostgreSQL vs Qdrant drift for a collection.",
+    )
+    reconcile_parser.add_argument(
+        "--tenant-id",
+        type=str,
+        default=None,
+        help="Owning tenant UUID (defaults to deterministic UUID from --tenant-slug).",
+    )
+    reconcile_parser.add_argument(
+        "--tenant-slug",
+        type=str,
+        default="default",
+        help="Tenant slug when --tenant-id is omitted (default: default).",
+    )
+    reconcile_parser.add_argument(
+        "--collection-id",
+        type=str,
+        default=None,
+        help="Target collection UUID (defaults to deterministic UUID from --collection).",
+    )
+    reconcile_parser.add_argument(
+        "--collection",
+        type=str,
+        default=None,
+        help="Qdrant collection name (default: from configuration).",
+    )
+    reconcile_parser.add_argument(
+        "--qdrant-url",
+        type=str,
+        default=None,
+        help="Qdrant server endpoint URL (default: from configuration).",
+    )
+    reconcile_parser.add_argument(
+        "--provider",
+        type=str,
+        choices=["deterministic", "fastembed"],
+        default=None,
+        help="Embedding provider used when repairing missing points.",
+    )
+    reconcile_parser.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_collections",
+        help="Reconcile every collection of every tenant (rebuild after losing Qdrant).",
+    )
+    reconcile_parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="Repair missing/stale/orphaned Qdrant points from authoritative PostgreSQL state.",
+    )
+    reconcile_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output reconciliation report in JSON format.",
+    )
+    reconcile_parser.add_argument(
+        "--log-level",
+        type=str,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        default=None,
+        help="Application logging verbosity level.",
+    )
+
     return parser
 
 
@@ -286,8 +525,8 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
     if provider_name == "fastembed":
         provider = FastEmbedProvider(
             model_name=settings.embedding_model,
-            batch_size=batch_size,
             cache_dir=settings.embedding_cache_dir,
+            threads=settings.embedding_threads,
         )
     elif provider_name == "deterministic":
         provider = DeterministicEmbeddingProvider(dimension=settings.qdrant_vector_dimension)
@@ -304,7 +543,9 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
     )
 
     # Initialize Vector Store
-    vector_store: BaseVectorStore
+    vector_store: BaseVectorStore | None = None
+    state_store: BaseIndexStateStore | None = None
+    lexical_index: BaseLexicalIndex | None = None
     qdrant_client: AsyncQdrantClient | None = None
     try:
         if args.in_memory:
@@ -314,6 +555,7 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
                 url=qdrant_url,
                 api_key=unwrap_secret(settings.qdrant_api_key),
                 check_compatibility=False,
+                timeout=settings.qdrant_timeout_seconds,
             )
             store = QdrantVectorStore(
                 client=qdrant_client,
@@ -327,7 +569,6 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
         state_store = JsonFileIndexStateStore(file_path=Path(state_file))
 
         # Initialize Lexical Index if hybrid retrieval is enabled
-        lexical_index: BaseLexicalIndex | None = None
         is_hybrid = settings.hybrid_enabled
         if getattr(args, "hybrid", None) is not None:
             is_hybrid = bool(args.hybrid)
@@ -364,8 +605,414 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
         )
 
     finally:
-        if qdrant_client is not None:
-            await qdrant_client.close()
+        await _close_resources(lexical_index, state_store, vector_store, qdrant_client)
+
+
+def _build_embedding_provider(
+    settings: Settings,
+    *,
+    provider_override: str | None,
+) -> tuple[BaseEmbeddingProvider, str, int]:
+    provider_name = (
+        (provider_override if provider_override is not None else settings.embedding_provider)
+        .strip()
+        .lower()
+    )
+    provider: BaseEmbeddingProvider
+    if provider_name == "fastembed":
+        provider = FastEmbedProvider(
+            model_name=settings.embedding_model,
+            cache_dir=settings.embedding_cache_dir,
+            threads=settings.embedding_threads,
+        )
+    elif provider_name == "deterministic":
+        provider = DeterministicEmbeddingProvider(dimension=settings.qdrant_vector_dimension)
+    else:
+        raise ValueError(
+            f"Unsupported embedding provider '{provider_name}'. "
+            "Supported providers: 'deterministic', 'fastembed'."
+        )
+    dimension = resolve_vector_dimension(
+        settings,
+        provider,
+        provider_override=provider_override,
+    )
+    return provider, provider_name, dimension
+
+
+def _space_registry(settings: Settings, client: AsyncQdrantClient) -> QdrantEmbeddingSpaceRegistry:
+    """Registry sharing the command's Qdrant client (the command closes the client)."""
+    return QdrantEmbeddingSpaceRegistry(
+        client,
+        provider_options=EmbeddingProviderOptions(
+            cache_dir=settings.embedding_cache_dir,
+            threads=settings.embedding_threads,
+        ),
+    )
+
+
+def _install_stop_signal_handlers(
+    loop: asyncio.AbstractEventLoop,
+    stop_event: asyncio.Event,
+) -> None:
+    """Install graceful shutdown signal handlers where supported by the OS event loop."""
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            signal.signal(sig, lambda *_args: stop_event.set())
+
+
+def print_distributed_ingestion_report(path: str, receipts: list[DistributedIngestReceipt]) -> None:
+    """Print summary for asynchronous PostgreSQL + outbox ingestion."""
+    queued = sum(1 for r in receipts if r.status == "pending")
+    unchanged = sum(1 for r in receipts if r.status == "unchanged")
+    chunks = sum(r.chunk_count for r in receipts)
+    print("\n" + "=" * 54)
+    print(" RAGFORGE DISTRIBUTED INGESTION REPORT")
+    print("=" * 54)
+    print(f" Target path:           {path}")
+    print(f" Files scanned:         {len(receipts)}")
+    print(f" Queued (outbox):       {queued}")
+    print(f" Unchanged (skipped):   {unchanged}")
+    print(f" Authoritative chunks:  {chunks}")
+    print("=" * 54 + "\n")
+
+
+async def execute_distributed_indexing(
+    args: argparse.Namespace,
+    settings: Settings,
+) -> list[DistributedIngestReceipt]:
+    """Commit document metadata, chunks, and outbox events into PostgreSQL."""
+    if getattr(args, "in_memory", False):
+        raise ValueError("--in-memory cannot be combined with --distributed.")
+    batch_size = args.batch_size if args.batch_size is not None else settings.indexing_batch_size
+    if batch_size <= 0:
+        raise ValueError(f"--batch-size must be greater than 0, got {batch_size}")
+
+    provider, provider_name, dimension = _build_embedding_provider(
+        settings,
+        provider_override=args.provider,
+    )
+    tenant_id = (
+        UUID(args.tenant_id)
+        if getattr(args, "tenant_id", None)
+        else derive_tenant_uuid(getattr(args, "tenant_slug", "default"))
+    )
+    collection_name = args.collection if args.collection is not None else settings.qdrant_collection
+    collection_id = (
+        UUID(args.collection_id)
+        if getattr(args, "collection_id", None)
+        else derive_collection_uuid(tenant_id, collection_name)
+    )
+
+    engine = create_postgres_engine(settings)
+    session_factory = create_session_factory(engine)
+    try:
+        service = DistributedIngestionService(
+            uow_factory=lambda: PostgresUnitOfWork(session_factory),
+            embedding_provider=provider,
+            # New collections are bound to the space of the index the workers write to
+            # (the same --collection / RAGFORGE_QDRANT_COLLECTION the worker uses).
+            provisioning_space=EmbeddingSpaceProvisioning(
+                spec=configured_embedding_space_spec(
+                    provider_name, settings.embedding_model, dimension
+                ),
+                qdrant_collection=collection_name,
+            ),
+        )
+        return await service.ingest_path(
+            args.path,
+            tenant_id=tenant_id,
+            collection_id=collection_id,
+            force=bool(args.force),
+            auto_provision=True,
+            tenant_slug=getattr(args, "tenant_slug", "default"),
+            collection_name=collection_name,
+            embedding_provider_name=provider_name,
+            embedding_model=settings.embedding_model,
+            vector_dimension=dimension,
+        )
+    finally:
+        await engine.dispose()
+
+
+async def _ensure_topics(settings: Settings, security: KafkaSecurity) -> None:
+    if not settings.kafka_auto_create_topics:
+        return
+    await ensure_kafka_topics(
+        settings.kafka_bootstrap_servers,
+        [settings.kafka_indexing_topic, settings.kafka_dlq_topic],
+        num_partitions=settings.kafka_topic_partitions,
+        replication_factor=settings.kafka_replication_factor,
+        client_id=f"{settings.kafka_client_id}-admin",
+        security=security,
+    )
+
+
+async def _verify_schema(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """Stop a worker deployed ahead of its migration. An unreachable database is not an
+    error here: the worker loops already wait out PostgreSQL outages."""
+    try:
+        async with session_factory() as session:
+            await require_current_schema(session)
+    except PersistenceError as exc:
+        logger.warning("Schema version not verified (%s); continuing.", type(exc).__name__)
+
+
+async def execute_outbox_worker(args: argparse.Namespace, settings: Settings) -> int:
+    """Run PostgreSQL -> Kafka outbox publisher worker."""
+    require_production_config(settings, "publisher")
+    security = KafkaSecurity.from_settings(settings)
+    try:
+        await _ensure_topics(settings, security)
+    except (KafkaTransportError, OSError, TimeoutError) as exc:
+        # Only broker reachability is tolerated; any other failure is a bug or a
+        # misconfiguration and still stops the worker at startup.
+        if getattr(args, "once", False):
+            raise
+        # Broker down at boot: start anyway. Nothing is claimed until the producer can
+        # start, and publish failures while it is down never spend outbox attempts.
+        logger.warning(
+            "Kafka topic check failed at startup (%s); the publisher waits for the broker.",
+            type(exc).__name__,
+        )
+    engine = create_postgres_engine(settings)
+    session_factory = create_session_factory(engine)
+    publisher = KafkaEventPublisher(
+        settings.kafka_bootstrap_servers,
+        client_id=f"{settings.kafka_client_id}-outbox",
+        security=security,
+    )
+    outbox = OutboxPublisher(
+        uow_factory=lambda: PostgresUnitOfWork(session_factory),
+        publisher=publisher,
+        topic=settings.kafka_indexing_topic,
+        dlq_topic=settings.kafka_dlq_topic,
+        worker_id=getattr(args, "worker_id", None),
+        batch_size=settings.outbox_batch_size,
+        lease_seconds=settings.outbox_lease_seconds,
+        poll_interval_seconds=settings.outbox_poll_interval_seconds,
+        retry_base_seconds=settings.outbox_retry_base_seconds,
+        retry_max_seconds=settings.outbox_retry_max_seconds,
+        metrics=PipelineMetrics(),
+        metrics_log_interval_seconds=settings.worker_metrics_log_interval_seconds,
+        fair_scheduling=settings.outbox_fair_scheduling,
+        max_inflight_events=settings.outbox_max_inflight_events,
+        backlog_probe_interval_seconds=settings.outbox_backlog_probe_interval_seconds,
+        outage_backoff_max_seconds=settings.outbox_outage_backoff_max_seconds,
+        heartbeat=HeartbeatFile(settings.worker_heartbeat_file),
+        backlog_probe=(
+            KafkaConsumerGroupBacklogProbe(
+                settings.kafka_bootstrap_servers,
+                topic=settings.kafka_indexing_topic,
+                group_id=settings.kafka_consumer_group,
+                client_id=f"{settings.kafka_client_id}-backlog",
+                security=security,
+            )
+            if settings.outbox_max_inflight_events > 0
+            else None
+        ),
+    )
+    try:
+        if getattr(args, "once", False):
+            await publisher.start()
+            try:
+                published = await outbox.publish_once()
+                logger.info("Outbox --once published %d event(s).", published)
+            finally:
+                await outbox.close()
+            return 0
+
+        stop_event = asyncio.Event()
+        _install_stop_signal_handlers(asyncio.get_running_loop(), stop_event)
+        await _verify_schema(session_factory)
+        await outbox.run(stop_event=stop_event)
+        return 0
+    finally:
+        await engine.dispose()
+
+
+async def execute_indexing_worker(args: argparse.Namespace, settings: Settings) -> int:
+    """Run Kafka -> FastEmbed -> Qdrant indexing consumer worker."""
+    require_production_config(settings, "indexer")
+    security = KafkaSecurity.from_settings(settings)
+    provider, _provider_name, dimension = _build_embedding_provider(
+        settings,
+        provider_override=getattr(args, "provider", None),
+    )
+    collection_name = (
+        args.collection if getattr(args, "collection", None) else settings.qdrant_collection
+    )
+    qdrant_url = args.qdrant_url if getattr(args, "qdrant_url", None) else settings.qdrant_url
+
+    await _ensure_topics(settings, security)
+
+    engine = create_postgres_engine(settings)
+    session_factory = create_session_factory(engine)
+    qdrant_client = AsyncQdrantClient(
+        url=qdrant_url,
+        api_key=unwrap_secret(settings.qdrant_api_key),
+        check_compatibility=False,
+        timeout=settings.qdrant_timeout_seconds,
+    )
+    vector_store = QdrantVectorStore(
+        client=qdrant_client,
+        collection_name=collection_name,
+        dimension=dimension,
+    )
+    await vector_store.init_collection()
+
+    from uuid import uuid4 as _uuid4
+
+    dlq_publisher = KafkaEventPublisher(
+        settings.kafka_bootstrap_servers,
+        client_id=f"{settings.kafka_client_id}-dlq",
+        security=security,
+    )
+    metrics = PipelineMetrics()
+
+    async def _handle_malformed(
+        src_topic: str,
+        partition: int,
+        offset: int,
+        raw_bytes: bytes,
+        error_text: str,
+    ) -> None:
+        metrics.inc_dead_letters()
+        nil_id = UUID(int=0)
+        poison_env = EventEnvelope(
+            schema_version=1,
+            event_id=_uuid4(),
+            event_type=f"{OutboxEventType.UPSERT_VERSION_CHUNKS.value}.poison",
+            aggregate_type="kafka_record",
+            aggregate_id=nil_id,
+            tenant_id=nil_id,
+            collection_id=nil_id,
+            collection_generation=1,
+            generation=0,
+            idempotency_key=f"poison:{src_topic}:{partition}:{offset}",
+            payload={
+                "source_topic": src_topic,
+                "partition": partition,
+                "offset": offset,
+                "error": error_text[:512],
+                "payload_size": len(raw_bytes),
+            },
+        )
+        await dlq_publisher.publish(settings.kafka_dlq_topic, poison_env)
+
+    consumer = KafkaEventConsumer(
+        settings.kafka_bootstrap_servers,
+        topics=[settings.kafka_indexing_topic],
+        group_id=settings.kafka_consumer_group,
+        client_id=f"{settings.kafka_client_id}-consumer",
+        on_malformed_record=_handle_malformed,
+        security=security,
+    )
+    worker = DistributedIndexingWorker(
+        uow_factory=lambda: PostgresUnitOfWork(session_factory),
+        consumer=consumer,
+        embedding_provider=provider,
+        vector_store=vector_store,
+        dlq_publisher=dlq_publisher,
+        dlq_topic=settings.kafka_dlq_topic,
+        worker_id=getattr(args, "worker_id", None),
+        max_retries=settings.worker_max_retries,
+        retry_base_seconds=settings.worker_retry_base_seconds,
+        retry_max_seconds=settings.worker_retry_max_seconds,
+        poll_timeout_ms=settings.worker_poll_timeout_ms,
+        batch_size=settings.worker_batch_size,
+        metrics=metrics,
+        space_registry=_space_registry(settings, qdrant_client),
+        metrics_log_interval_seconds=settings.worker_metrics_log_interval_seconds,
+        heartbeat=HeartbeatFile(settings.worker_heartbeat_file),
+    )
+    try:
+        if getattr(args, "once", False):
+            await consumer.start()
+            await dlq_publisher.start()
+            try:
+                handled = await worker.process_once()
+                logger.info("Indexing worker --once processed %d event(s).", handled)
+            finally:
+                await consumer.stop()
+                await dlq_publisher.stop()
+            return 0
+
+        stop_event = asyncio.Event()
+        _install_stop_signal_handlers(asyncio.get_running_loop(), stop_event)
+        await _verify_schema(session_factory)
+        await worker.run(stop_event=stop_event)
+        return 0
+    finally:
+        await _close_resources(vector_store, qdrant_client)
+        await engine.dispose()
+
+
+async def execute_reconciliation(
+    args: argparse.Namespace,
+    settings: Settings,
+) -> list[ReconciliationReport]:
+    """Compare authoritative PostgreSQL chunks with Qdrant points, per collection."""
+    provider, _provider_name, dimension = _build_embedding_provider(
+        settings,
+        provider_override=getattr(args, "provider", None),
+    )
+    tenant_id = (
+        UUID(args.tenant_id)
+        if getattr(args, "tenant_id", None)
+        else derive_tenant_uuid(getattr(args, "tenant_slug", "default"))
+    )
+    collection_name = (
+        args.collection if getattr(args, "collection", None) else settings.qdrant_collection
+    )
+    collection_id = (
+        UUID(args.collection_id)
+        if getattr(args, "collection_id", None)
+        else derive_collection_uuid(tenant_id, collection_name)
+    )
+    qdrant_url = args.qdrant_url if getattr(args, "qdrant_url", None) else settings.qdrant_url
+
+    engine = create_postgres_engine(settings)
+    session_factory = create_session_factory(engine)
+    qdrant_client = AsyncQdrantClient(
+        url=qdrant_url,
+        api_key=unwrap_secret(settings.qdrant_api_key),
+        check_compatibility=False,
+        timeout=settings.qdrant_timeout_seconds,
+    )
+    vector_store = QdrantVectorStore(
+        client=qdrant_client,
+        collection_name=collection_name,
+        dimension=dimension,
+    )
+    try:
+        service = QdrantReconciliationService(
+            uow_factory=lambda: PostgresUnitOfWork(session_factory),
+            vector_store=vector_store,
+            embedding_provider=provider,
+            batch_size=settings.reconcile_batch_size,
+            metrics=PipelineMetrics(),
+            space_registry=_space_registry(settings, qdrant_client),
+        )
+        targets = [(tenant_id, collection_id)]
+        if getattr(args, "all_collections", False):
+            targets = await PostgresOperations(session_factory).list_collections()
+        return [
+            await service.reconcile_collection(
+                tenant_id=tenant,
+                collection_id=collection,
+                repair=bool(getattr(args, "repair", False)),
+            )
+            for tenant, collection in targets
+        ]
+    finally:
+        await _close_resources(vector_store, qdrant_client)
+        await engine.dispose()
 
 
 def run_index_command(args: argparse.Namespace) -> int:
@@ -376,6 +1023,10 @@ def run_index_command(args: argparse.Namespace) -> int:
     setup_logging(settings)
 
     try:
+        if getattr(args, "distributed", False):
+            receipts = asyncio.run(execute_distributed_indexing(args, settings))
+            print_distributed_ingestion_report(args.path, receipts)
+            return 0
         result = asyncio.run(execute_indexing(args, settings))
         print_indexing_report(args.path, result)
         if not result.is_success:
@@ -463,8 +1114,8 @@ async def execute_retrieval_evaluation(
     if provider_name == "fastembed":
         provider = FastEmbedProvider(
             model_name=settings.embedding_model,
-            batch_size=batch_size,
             cache_dir=settings.embedding_cache_dir,
+            threads=settings.embedding_threads,
         )
     elif provider_name == "deterministic":
         provider = DeterministicEmbeddingProvider(dimension=settings.qdrant_vector_dimension)
@@ -481,7 +1132,8 @@ async def execute_retrieval_evaluation(
     )
 
     # Initialize Vector Store
-    vector_store: BaseVectorStore
+    vector_store: BaseVectorStore | None = None
+    lexical_index: BaseLexicalIndex | None = None
     qdrant_client: AsyncQdrantClient | None = None
     try:
         if args.in_memory:
@@ -492,6 +1144,7 @@ async def execute_retrieval_evaluation(
                 url=qdrant_url,
                 api_key=unwrap_secret(settings.qdrant_api_key),
                 check_compatibility=False,
+                timeout=settings.qdrant_timeout_seconds,
             )
             store = QdrantVectorStore(
                 client=qdrant_client,
@@ -509,7 +1162,6 @@ async def execute_retrieval_evaluation(
         elif getattr(args, "lexical_index_file", None) is not None:
             is_hybrid = True
 
-        lexical_index: BaseLexicalIndex | None = None
         fusion: BaseScoreFusion | None = None
         eval_strategy = SearchStrategy.HYBRID if is_hybrid else SearchStrategy.DENSE
         if is_hybrid:
@@ -570,8 +1222,7 @@ async def execute_retrieval_evaluation(
 
         return report, provider_name, store_desc
     finally:
-        if qdrant_client is not None:
-            await qdrant_client.close()
+        await _close_resources(lexical_index, vector_store, qdrant_client)
 
 
 def run_evaluate_retrieval_command(args: argparse.Namespace) -> int:
@@ -617,6 +1268,87 @@ def run_evaluate_retrieval_command(args: argparse.Namespace) -> int:
         return 1
 
 
+def run_worker_command(args: argparse.Namespace) -> int:
+    """Handler for 'worker' subcommands."""
+    settings = get_settings()
+    if getattr(args, "log_level", None):
+        settings = settings.model_copy(update={"log_level": args.log_level})
+    setup_logging(settings)
+
+    try:
+        if args.worker_target == "outbox":
+            return asyncio.run(execute_outbox_worker(args, settings))
+        if args.worker_target == "indexing":
+            return asyncio.run(execute_indexing_worker(args, settings))
+        return 0
+    except ValueError as exc:
+        logger.error("Worker failed: invalid configuration (%s).", exc)
+        print(f"\n[ERROR] Invalid configuration: {exc}", file=sys.stderr)
+        return 1
+    except RAGForgeError as exc:
+        logger.error("Worker failed (%s): %s", type(exc).__name__, exc)
+        print(f"\n[ERROR] Worker error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 0
+    except Exception as exc:
+        logger.exception("Unexpected worker error: %s", type(exc).__name__)
+        print(f"\n[FATAL] Unexpected worker error: {exc}", file=sys.stderr)
+        return 1
+
+
+def _reconciliation_payload(report: ReconciliationReport) -> dict[str, Any]:
+    return {
+        "tenant_id": str(report.tenant_id),
+        "collection_id": str(report.collection_id),
+        "active_collection_generation": report.active_collection_generation,
+        "expected_active_points": report.expected_active_points,
+        "qdrant_points_scanned": report.qdrant_points_scanned,
+        "missing_count": len(report.missing_point_ids),
+        "stale_count": len(report.stale_point_ids),
+        "orphaned_count": len(report.orphaned_point_ids),
+        "repaired_missing": report.repaired_missing,
+        "repaired_deleted": report.repaired_deleted,
+        "total_discrepancies": report.total_discrepancies,
+    }
+
+
+def run_reconcile_command(args: argparse.Namespace) -> int:
+    """Handler for 'reconcile' subcommand."""
+    settings = get_settings()
+    if getattr(args, "log_level", None):
+        settings = settings.model_copy(update={"log_level": args.log_level})
+    setup_logging(settings)
+
+    try:
+        reports = asyncio.run(execute_reconciliation(args, settings))
+        payloads = [_reconciliation_payload(report) for report in reports]
+        if getattr(args, "json", False):
+            single = not getattr(args, "all_collections", False)
+            print(json.dumps(payloads[0] if single else payloads, indent=2))
+        else:
+            for payload in payloads:
+                print("\n" + "=" * 54)
+                print(" RAGFORGE QDRANT RECONCILIATION REPORT")
+                print("=" * 54)
+                for key, val in payload.items():
+                    print(f" {key:<30} {val}")
+                print("=" * 54 + "\n")
+        return 0
+    except ValueError as exc:
+        logger.error("Reconciliation failed: invalid parameter (%s).", exc)
+        print(f"\n[ERROR] Invalid parameter: {exc}", file=sys.stderr)
+        return 1
+    except RAGForgeError as exc:
+        logger.error("Reconciliation failed (%s): %s", type(exc).__name__, exc)
+        print(f"\n[ERROR] Reconciliation error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        logger.exception("Unexpected reconciliation error: %s", type(exc).__name__)
+        print(f"\n[FATAL] Unexpected reconciliation error: {exc}", file=sys.stderr)
+        return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Main CLI entry point."""
     parser = build_parser()
@@ -624,6 +1356,39 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "index":
         return run_index_command(args)
+
+    if args.command == "worker":
+        if getattr(args, "worker_target", None) in {"outbox", "indexing"}:
+            return run_worker_command(args)
+        parser.print_help()
+        return 0
+
+    if args.command == "reconcile":
+        return run_reconcile_command(args)
+
+    if args.command == "api-keys":
+        if getattr(args, "api_keys_command", None):
+            return run_api_keys_command(args)
+        parser.print_help()
+        return 0
+
+    if args.command == "embeddings":
+        if getattr(args, "embeddings_command", None):
+            return run_embeddings_command(args)
+        parser.print_help()
+        return 0
+
+    if args.command == "outbox":
+        if getattr(args, "outbox_command", None):
+            return run_outbox_command(args)
+        parser.print_help()
+        return 0
+
+    if args.command in {"ops", "config"}:
+        if getattr(args, f"{args.command}_command", None):
+            return run_ops_command(args)
+        parser.print_help()
+        return 0
 
     if args.command == "evaluate":
         if getattr(args, "eval_target", None) == "retrieval":

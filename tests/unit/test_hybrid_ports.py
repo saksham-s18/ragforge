@@ -162,7 +162,7 @@ class TestBaseLexicalIndexPort:
             async def clear(self) -> None:
                 self._chunks.clear()
 
-            def count(self) -> int:
+            async def count(self) -> int:
                 return len(self._chunks)
 
             async def has_document(self, document_id: UUID) -> bool:
@@ -171,14 +171,17 @@ class TestBaseLexicalIndexPort:
             async def get_by_document_id(self, document_id: UUID) -> list[Chunk]:
                 return [c for c in self._chunks.values() if c.document_id == document_id]
 
+            async def close(self) -> None:
+                return None
+
         index = ConcreteLexicalIndex()
-        assert index.count() == 0
+        assert await index.count() == 0
 
         chunk = _create_sample_chunk()
         assert await index.has_document(chunk.document_id) is False
         assert await index.get_by_document_id(chunk.document_id) == []
         await index.index_chunks([chunk])
-        assert index.count() == 1
+        assert await index.count() == 1
         assert await index.has_document(chunk.document_id) is True
         assert await index.get_by_document_id(chunk.document_id) == [chunk]
 
@@ -188,7 +191,7 @@ class TestBaseLexicalIndexPort:
 
         deleted = await index.delete_by_chunk_id(chunk.id)
         assert deleted is True
-        assert index.count() == 0
+        assert await index.count() == 0
 
 
 class TestBaseScoreFusionPort:
