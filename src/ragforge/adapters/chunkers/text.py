@@ -1,6 +1,7 @@
 import hashlib
 import inspect
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 from uuid import UUID, uuid5
@@ -126,16 +127,17 @@ class DeterministicChunker(BaseChunker):
         chunk_end: int,
     ) -> _HeadingInfo | None:
         """Find the active section heading applicable to a chunk slice."""
-        active: _HeadingInfo | None = None
-        for heading in headings:
-            if heading.start <= chunk_start:
-                active = heading
-            elif heading.start < chunk_end:
-                # Heading occurs within this chunk; adopt it if no prior heading or closer
-                if active is None or (heading.start - chunk_start) < (chunk_end - heading.start):
-                    active = heading
-            else:
+        # Jump to the last heading at or before the chunk: scanning from the top for every
+        # chunk is quadratic, and a heading-dense document could stall the API with it.
+        first_after = bisect_right(headings, chunk_start, key=lambda h: h.start)
+        active: _HeadingInfo | None = headings[first_after - 1] if first_after else None
+        for position in range(first_after, len(headings)):
+            heading = headings[position]
+            if heading.start >= chunk_end:
                 break
+            # Heading occurs within this chunk; adopt it if no prior heading or closer
+            if active is None or (heading.start - chunk_start) < (chunk_end - heading.start):
+                active = heading
         return active
 
     def _find_chunk_end(

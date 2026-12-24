@@ -5,6 +5,7 @@ from typing import Any
 import openai
 from openai import AsyncOpenAI
 
+from ragforge.adapters.llm.errors import model_retired
 from ragforge.domain.exceptions import (
     LLMAuthenticationError,
     LLMConfigurationError,
@@ -20,7 +21,7 @@ from ragforge.ports.llm import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 
 
 class OpenAILLMProvider(BaseLLMProvider):
@@ -39,7 +40,7 @@ class OpenAILLMProvider(BaseLLMProvider):
 
         Args:
             api_key: OpenAI API key. If omitted, checks client or raises error.
-            model: Default model identifier (defaults to gpt-4o-mini).
+            model: Default model identifier (defaults to gpt-6-luna).
             temperature: Default sampling temperature (0.0 to 2.0).
             max_tokens: Default maximum output tokens to generate.
             timeout: HTTP request timeout in seconds.
@@ -53,6 +54,7 @@ class OpenAILLMProvider(BaseLLMProvider):
         self.max_tokens = max_tokens
         self.timeout = timeout
         self._api_key = api_key
+        self._without_temperature: set[str] = set()
 
         if client is not None:
             self._client = client
@@ -114,7 +116,9 @@ class OpenAILLMProvider(BaseLLMProvider):
             "temperature": effective_temp,
         }
         if effective_max_tokens is not None:
-            create_kwargs["max_tokens"] = effective_max_tokens
+            create_kwargs["max_completion_tokens"] = effective_max_tokens
+        if effective_model in self._without_temperature:
+            del create_kwargs["temperature"]
 
         logger.debug(
             "Dispatching generation request to OpenAI (model=%s, temp=%.2f, max_tokens=%s)",
@@ -124,7 +128,15 @@ class OpenAILLMProvider(BaseLLMProvider):
         )
 
         try:
-            completion = await self._client.chat.completions.create(**create_kwargs)
+            try:
+                completion = await self._client.chat.completions.create(**create_kwargs)
+            except openai.BadRequestError as exc:
+                # Reasoning models accept only their own default temperature.
+                if exc.param != "temperature" or "temperature" not in create_kwargs:
+                    raise
+                self._without_temperature.add(effective_model)
+                del create_kwargs["temperature"]
+                completion = await self._client.chat.completions.create(**create_kwargs)
         except openai.AuthenticationError as exc:
             msg = self._sanitize(f"OpenAI authentication failed: {exc.message}")
             raise LLMAuthenticationError(msg, provider="openai") from exc
@@ -140,7 +152,10 @@ class OpenAILLMProvider(BaseLLMProvider):
         except openai.InternalServerError as exc:
             msg = self._sanitize(f"OpenAI service error (500): {exc.message}")
             raise LLMProviderUnavailableError(msg, provider="openai") from exc
-        except openai.BadRequestError as exc:
+        except (openai.NotFoundError, openai.BadRequestError) as exc:
+            if model_retired(exc.status_code, exc.body):
+                msg = self._sanitize(f"OpenAI no longer serves the model: {exc.message}")
+                raise LLMProviderUnavailableError(msg, provider="openai") from exc
             msg = self._sanitize(f"OpenAI bad request: {exc.message}")
             raise LLMInvalidRequestError(msg, provider="openai") from exc
         except openai.APIStatusError as exc:
@@ -159,6 +174,12 @@ class OpenAILLMProvider(BaseLLMProvider):
         content = ""
         if completion.choices and completion.choices[0].message:
             content = completion.choices[0].message.content or ""
+        if not content.strip():
+            # Reasoning models can spend the whole token budget before the first word.
+            reason = completion.choices[0].finish_reason if completion.choices else None
+            raise LLMProviderUnavailableError(
+                f"OpenAI returned no text (finish_reason={reason}).", provider="openai"
+            )
 
         usage: LLMUsage | None = None
         if completion.usage:

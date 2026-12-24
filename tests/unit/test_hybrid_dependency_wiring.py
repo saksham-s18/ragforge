@@ -610,7 +610,7 @@ def test_get_indexing_service_wires_persistent_state_store_and_batch_size(tmp_pa
     assert isinstance(indexing._state_store, JsonFileIndexStateStore)
     assert indexing._state_store.file_path == state_path.resolve()
     assert isinstance(indexing._embedding_provider, FastEmbedProvider)
-    assert indexing._embedding_provider.batch_size == 16
+    assert indexing._batch_size == 16
     assert get_state_store(request=req) is indexing._state_store
 
 

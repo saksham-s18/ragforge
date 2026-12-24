@@ -7,7 +7,7 @@ from ragforge.domain.exceptions import (
     VectorDimensionMismatchError,
     VectorStoreError,
 )
-from ragforge.domain.models import Chunk, RetrievedChunk
+from ragforge.domain.models import Chunk, RetrievedChunk, TenantScope
 from ragforge.ports.vector_store import BaseVectorStore
 
 
@@ -25,7 +25,7 @@ class InMemoryVectorStore(BaseVectorStore):
         self.dimension = dimension
         self._storage: dict[UUID, Chunk] = {}
 
-    def count(self) -> int:
+    async def count(self) -> int:
         """Return the current number of stored chunks."""
         return len(self._storage)
 
@@ -111,6 +111,8 @@ class InMemoryVectorStore(BaseVectorStore):
         query_vector: list[float],
         top_k: int = 10,
         filters: dict[str, Any] | None = None,
+        *,
+        scope: TenantScope | None = None,
     ) -> list[RetrievedChunk]:
         """Perform exact cosine similarity search against stored vectors.
 
@@ -125,7 +127,12 @@ class InMemoryVectorStore(BaseVectorStore):
         Raises:
             VectorStoreError: If query_vector is empty or top_k <= 0.
             VectorDimensionMismatchError: If query_vector length mismatches configured dimension.
+
+        This store only ever holds the legacy single-tenant partition, so any tenant
+        ``scope`` matches nothing (fail closed).
         """
+        if scope is not None:
+            return []
         if not query_vector:
             raise VectorStoreError("Query vector cannot be empty.")
 

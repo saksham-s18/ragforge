@@ -1,3 +1,4 @@
+import asyncio
 from uuid import uuid4
 
 import pytest
@@ -241,3 +242,22 @@ async def test_qdrant_integration_clear_and_empty_behavior(
 
     results = await store.search(query_vector=[1.0, 0.0], top_k=5)
     assert results == []
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_qdrant_integration_concurrent_first_start(
+    qdrant_client: AsyncQdrantClient, temp_collection: str
+) -> None:
+    """M2.0: of several workers starting on an empty Qdrant, all but one died with a 409."""
+    stores = [
+        QdrantVectorStore(client=qdrant_client, collection_name=temp_collection, dimension=4)
+        for _ in range(8)
+    ]
+    await asyncio.gather(*(store.init_collection() for store in stores))
+
+    # The loser of the race still validates what the winner created.
+    with pytest.raises(VectorDimensionMismatchError):
+        await QdrantVectorStore(
+            client=qdrant_client, collection_name=temp_collection, dimension=5
+        ).init_collection()

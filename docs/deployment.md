@@ -1,0 +1,187 @@
+# Deployment
+
+Audience: the person who installs or updates RAGForge in production. Running it afterwards:
+[operations.md](operations.md). Sizes and limits: [capacity.md](capacity.md). All settings:
+[configuration.md](configuration.md).
+
+Nothing in this repository deploys by itself. The release workflow starts by hand, and its
+deploy job stays off until the repository variable `DEPLOY_ENABLED` is `true`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  client[Clients] -->|HTTPS| proxy[Reverse proxy<br/>TLS, connection limits]
+  proxy -->|127.0.0.1:8000| api[API]
+  api -->|TLS| pg[(PostgreSQL 16<br/>source of truth)]
+  api -->|TLS + key| qdrant[(Qdrant<br/>rebuildable index)]
+  api -->|HTTPS| llm[LLM provider]
+  publisher[Outbox publisher] --> pg
+  publisher -->|SASL_SSL| kafka[[Kafka]]
+  indexer[Indexing workers] --> kafka
+  indexer --> pg
+  indexer --> qdrant
+```
+
+One image runs all four roles; the command selects API, publisher, indexing worker or
+migration. [compose.production.yml](../deploy/compose.production.yml) starts them on one
+Docker host. It contains no database on purpose: an application update cannot touch data.
+
+One host is enough for the measured load. More hosts need no code change (all state is in
+PostgreSQL, Qdrant and Kafka), but request limits count per API process. Kubernetes adds
+nothing this design needs.
+
+### Who protects what
+
+| Protection | Enforced by the application | Must be provided by the infrastructure |
+|---|---|---|
+| Client authentication, scopes, tenant isolation | yes | |
+| Rate limits, quotas, request size and time limits | yes, per API process | connection flood and DDoS protection. Bodies are received before the caller is authenticated: anonymous clients can occupy the 8 places for requests above 64 KiB, never the memory |
+| TLS to clients | | reverse proxy |
+| TLS to PostgreSQL, Qdrant, Kafka | refuses to start without it | certificates, servers that reject plain connections |
+| Least-privilege database access | [roles.sql](../deploy/postgres/roles.sql) | separate administrator credentials |
+| Network access to PostgreSQL, Qdrant, Kafka | | firewall or private network: only the application host |
+| Secrets | read from files, never logged | storage, access control, rotation |
+| Encryption at rest, backups | | provider or volume settings, see [operations.md](operations.md#backup) |
+| Outbound traffic | only the LLM provider is contacted; no URL from a user is ever fetched | egress rules (recommended) |
+
+## Requirements for the data services
+
+| | Requirement | Why |
+|---|---|---|
+| PostgreSQL | version 16; TLS with a verifiable certificate; no transaction pooler in front (PgBouncer in transaction mode breaks prepared statements and the migration lock); automated backups with point-in-time recovery; `max_connections` of at least the sum in [capacity.md](capacity.md) plus 10 | holds everything that cannot be rebuilt |
+| Qdrant | version 1.19; TLS; API key; persistent volume | losing it means empty search results until it is rebuilt, not data loss |
+| Kafka | version 3.9 or compatible; `SASL_SSL`; three brokers with replication factor 3 and `min.insync.replicas=2`; retention of at least 7 days; consumer group and topic permissions for one user | losing it delays indexing; events can be published again from PostgreSQL |
+
+With one broker, everything works, but a broker loss needs the
+[recovery procedure](operations.md#kafka-lost-data).
+
+## First installation
+
+1. **Roles.** Create the database, then run `deploy/postgres/roles.sql` as administrator
+   (the header shows the command). It creates `ragforge_migrator` (owns the schema) and
+   `ragforge_app` (reads and writes rows, cannot delete or alter anything).
+2. **Secrets.** One file per secret in a directory that only the deployment user and user
+   id 10001 can read: `database_url`, `migrator_database_url`, `qdrant_api_key`,
+   `kafka_password`, `llm_api_key`, `metrics_token`.
+3. **Settings.** Copy [production.env.example](../deploy/production.env.example) to
+   `deploy/production.env` and replace every `CHANGE-ME`.
+4. **First start.** On the first deployment no API key exists yet, so start by hand:
+
+   ```bash
+   cd deploy
+   export RAGFORGE_IMAGE=REGISTRY/ragforge@sha256:DIGEST
+   export RAGFORGE_ENV_FILE=./production.env RAGFORGE_SECRETS=./secrets
+   compose() { docker compose -f compose.production.yml "$@"; }
+   compose run --rm ops ragforge config check --role api
+   compose run --rm migrate
+   # Run roles.sql a second time: it narrows the rights on the tables that exist now.
+   compose up -d --wait
+   compose run --rm ops ragforge api-keys create --tenant-slug smoke-test --create-tenant \
+     --name smoke --scope query --scope ingest --scope delete --scope jobs:read
+   ```
+5. **Verify** with `deploy/smoke_test.py`: it writes a document, waits until it is indexed,
+   asks for it, checks the citation, deletes it and checks that it is gone. This is also
+   the only step that proves the LLM key and model name work: check in its output that the
+   answer came from the primary provider, not from the fallback.
+6. **Reverse proxy.** Terminate TLS, forward to `127.0.0.1:8000`, limit connections per
+   address, and allow bodies up to `RAGFORGE_MAX_REQUEST_BODY_BYTES`. Set
+   `RAGFORGE_TRUSTED_PROXIES` to the proxy's address as the container sees it. Do not
+   expose `/metrics`.
+7. **Monitoring.** [deploy/prometheus](../deploy/prometheus) has the scrape configuration
+   and alert rules. Connect an Alertmanager.
+8. **Backups.** Set them up and restore one before the first real document
+   ([procedure](operations.md#backup)).
+
+## Updating
+
+```bash
+export RAGFORGE_ENV_FILE=./production.env RAGFORGE_SECRETS=./secrets
+export RAGFORGE_SMOKE_API_KEY=... RAGFORGE_SMOKE_METRICS_TOKEN=...
+bash deploy/deploy.sh REGISTRY/ragforge@sha256:DIGEST
+```
+
+The script checks the configuration, migrates, starts the new containers, waits until they
+are healthy and runs the smoke test. If the new image does not start or fails the smoke
+test, the previous image is started again and the script ends with an error. The API is
+unavailable for a few seconds while its container is replaced (one host, one port); queries
+in flight are completed first.
+
+## Schema migrations and rollback
+
+The rules:
+
+1. **Schema first, application second.** An application refuses to start, and is not ready,
+   on a schema older than it needs. Migrations are never run by a starting application.
+2. **A migration must keep the previous release working**: add, never rename or remove, in
+   the same release. Removing something takes two releases: first stop using it, then drop
+   it. The rehearsal checks that an application runs on a newer schema.
+3. **Rolling back means starting the previous image.** The schema stays. Downgrading the
+   schema in production is not part of any procedure.
+4. **A migration that destroys data is never automatic.** It needs its own release note, a
+   fresh backup and a person who starts it.
+
+Several `alembic upgrade` runs at once are safe: they wait for each other. An interrupted
+one is completed by running it again.
+
+| Revision | Content | Effect on a running system | Downgrade |
+|---|---|---|---|
+| `0001`, `0002` (M1.1, M1.2) | base schema, generations | first installation | drops data: never in production |
+| `0003` (M1.4) | API credentials | additive | drops all API keys |
+| `0004` (M1.5) | embedding spaces | additive | refused while a migrated collection depends on it |
+| `0005`, `0006` (M1.6) | integrity guards | short locks on small tables | drops the guards only |
+| `0007` (M1.8) | online migration backfill | short locks on small tables | safe; an open embedding migration must be retried afterwards |
+| `0008` (M1.9) | indexes only | built `CONCURRENTLY`: ingestion continues, duration grows with the outbox | drops indexes only |
+
+Before an update from M1.8 or older, set the new required settings (`config check` lists
+them): TLS modes, Qdrant key, metrics token, and `RAGFORGE_RATE_LIMIT_*` or quotas if the
+defaults are too low for an existing tenant.
+
+## Release pipeline
+
+- `.github/workflows/ci.yml`, on every push and weekly: lint, types, unit tests, compose and
+  shell checks; dependency vulnerabilities and a secret scan of the history; the live
+  suite against PostgreSQL, Qdrant and Kafka; image build, image scan, and the full
+  deployment rehearsal with all recovery drills.
+- `.github/workflows/release.yml`, by hand for one commit: refuses a commit without
+  successful CI, builds, scans, pushes to the GitHub registry with SBOM and provenance, and
+  prints the digest. The deploy job is prepared but disabled. To enable it: create the
+  environment `production` with required reviewers, add the secrets `DEPLOY_SSH_KEY`,
+  `DEPLOY_SSH_KNOWN_HOSTS` and `DEPLOY_SSH_TARGET`, set `DEPLOY_ENABLED=true`.
+
+All actions are pinned to commits, images to digests. Update them deliberately.
+
+## Rehearsal
+
+`bash deploy/rehearsal/run.sh all` deploys the production files against disposable PostgreSQL,
+Qdrant and Kafka with verified TLS and authentication, then runs every recovery drill from
+[operations.md](operations.md) and removes everything. It needs 2 GB of free memory in
+Docker and no credentials. The LLM is a stub, so the rehearsal does not prove that the
+provider still serves the configured model.
+
+## Cost
+
+**Verified** (read on the providers' pages on 23 December 2026; prices without tax, they change):
+
+| Item | Price | Source |
+|---|---|---|
+| Virtual machine, 4 vCPU, 8 GiB | $48.00 per month | [DigitalOcean Droplets](https://www.digitalocean.com/pricing/droplets) |
+| Managed PostgreSQL, 2 vCPU, 4 GiB, one node | $60.90 per month, storage $0.215 per GiB | [DigitalOcean databases](https://www.digitalocean.com/pricing/managed-databases) |
+| Managed Kafka, 3 nodes, 6 GiB together | $147.00 to $148.80 per month (two pages differ) | [DigitalOcean Kafka](https://docs.digitalocean.com/products/databases/kafka/details/pricing/) |
+| `openai/gpt-oss-120b` | $0.33 per million input tokens, $0.71 output | [Groq models](https://console.groq.com/docs/models) |
+| `gpt-6-luna` | $0.10 per million input tokens, $0.50 output | [OpenAI model page](https://developers.openai.com/api/docs/models/gpt-6-luna) |
+| Qdrant Cloud, paid tier | no public price; calculator only | [Qdrant pricing](https://qdrant.tech/pricing) |
+
+**Assumed** (not quotes; check before ordering):
+
+| Setup | Calculation | Per month |
+|---|---|---|
+| Lean: a broker loss needs the recovery procedure | one machine for RAGForge, one for Qdrant and a single Kafka broker, managed PostgreSQL | about $157 |
+| Recommended: managed data services | one machine for RAGForge, one for Qdrant, managed PostgreSQL and 3-node Kafka | about $305 |
+| With a PostgreSQL standby | assumes that a standby costs as much as the primary | about $366 |
+| LLM | assumes 2,500 input and 400 output tokens per question on `gpt-oss-120b` | about $1.10 per 1,000 questions |
+
+Not included: traffic, backups outside the provider, monitoring, domain, support, staging. The
+provider is an example, chosen because it publishes its prices; nothing in RAGForge
+depends on it. Kafka is the largest item: it is justified by the indexing pipeline's
+requirements, not by the load, which a single broker handles.

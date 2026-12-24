@@ -8,24 +8,42 @@ on:
   pull_request:
     branches:
       - dev
+  schedule:
+    # New vulnerabilities appear without any change to the code.
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Actions are pinned to commits and scanner images to digests: a moved tag cannot run
+# different code with access to this repository.
+env:
+  GITLEAKS: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  GRYPE: anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
 
 jobs:
   ci:
     name: CI Checks
     runs-on: ubuntu-latest
-
+    timeout-minutes: 20
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv and Set up Python 3.12
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
 
       - name: Install dependencies from lockfile
-        run: uv sync --frozen --all-extras
+        run: uv sync --locked --all-extras
 
       - name: Run Ruff linter
         run: uv run ruff check .
@@ -37,4 +55,70 @@ jobs:
         run: uv run mypy
 
       - name: Run Pytest test suite
-        run: uv run pytest -v
+        run: uv run pytest
+
+      - name: Shell scripts and compose files
+        run: |
+          shellcheck deploy/deploy.sh deploy/rehearsal/*.sh
+          docker compose -f docker-compose.yml config --quiet
+          mkdir -p /tmp/secrets
+          RAGFORGE_IMAGE=x@sha256:0 RAGFORGE_ENV_FILE=./production.env.example \
+            RAGFORGE_SECRETS=/tmp/secrets \
+            docker compose -f deploy/compose.production.yml config --quiet
+
+  security:
+    name: Dependencies and secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Known vulnerabilities in locked dependencies
+        run: |
+          uv export --frozen --all-extras --no-emit-project --quiet -o /tmp/requirements.txt
+          # CVE-2026-137940 (Pillow, no fixed release yet): needs ImageMath on a crafted image.
+          # Pillow is only installed because FastEmbed requires it; no image is ever opened.
+          uvx pip-audit@2.10.1 --require-hashes --disable-pip -r /tmp/requirements.txt \
+            --ignore-vuln CVE-2026-137940
+      - name: Secrets in the history
+        run: docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS" git --redact --no-banner /repo
+
+  integration:
+    name: Live PostgreSQL, Qdrant and Kafka
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RAGFORGE_POSTGRES_DB: ragforge_ci
+      RAGFORGE_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/ragforge_ci
+      RAGFORGE_TEST_QDRANT_URL: http://localhost:6333
+      RAGFORGE_TEST_KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --all-extras
+      - run: docker compose up -d --wait postgres qdrant kafka
+      - run: uv run pytest -m integration
+
+  container:
+    name: Image, scan and deployment rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --build-arg "REVISION=$GITHUB_SHA" -t ragforge:rehearsal .
+      - name: Known vulnerabilities in the image (fixable, high or critical)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            "$GRYPE" docker:ragforge:rehearsal --only-fixed --fail-on high
+      - name: Deployment, recovery drills and rollback on disposable services
+        run: bash deploy/rehearsal/run.sh all

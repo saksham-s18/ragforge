@@ -5,7 +5,9 @@ from ragforge.domain.enums import SearchStrategy
 from ragforge.domain.models import (
     GenerationRequest,
     RAGResponse,
+    RetrievedChunk,
     SourceReference,
+    TenantContext,
 )
 from ragforge.ports.reranker import BaseReranker
 from ragforge.services.llm_router import LLMRouter
@@ -62,6 +64,25 @@ class RAGGenerationService:
         self._default_max_tokens = default_max_tokens
         self._hybrid_candidate_k = hybrid_candidate_k
 
+    @staticmethod
+    def _restrict_to_candidates(
+        selected: list[RetrievedChunk],
+        candidates: list[RetrievedChunk],
+    ) -> list[RetrievedChunk]:
+        """Guarantee context/citations come only from the retrieved (authorized) set.
+
+        A reranker may reorder or rescore but must never introduce chunks; anything not in
+        the candidate set is dropped so it can reach neither the prompt nor the citations.
+        """
+        allowed = {c.chunk.id for c in candidates}
+        kept = [c for c in selected if c.chunk.id in allowed]
+        if len(kept) != len(selected):
+            logger.error(
+                "Dropped %d post-retrieval chunk(s) not present in the retrieved candidate set.",
+                len(selected) - len(kept),
+            )
+        return kept
+
     async def generate_answer(
         self,
         question: str,
@@ -73,6 +94,8 @@ class RAGGenerationService:
         max_tokens: int | None = None,
         model: str | None = None,
         search_strategy: SearchStrategy | None = None,
+        *,
+        tenant: TenantContext | None = None,
     ) -> RAGResponse:
         """Execute end-to-end RAG answer synthesis for a user question.
 
@@ -86,6 +109,8 @@ class RAGGenerationService:
             max_tokens: Maximum completion tokens override.
             model: Optional model identifier override passed to the provider router.
             search_strategy: Optional search strategy (dense, sparse, hybrid).
+            tenant: Authenticated tenant context. When given, retrieval and therefore every
+                context chunk and citation are confined to that tenant's collection.
 
         Returns:
             Structured RAGResponse containing the synthesized answer, application-managed
@@ -137,29 +162,25 @@ class RAGGenerationService:
             retrieval_k = effective_top_k
 
         logger.info(
-            "Executing RAG generation for question: '%s' (retrieval_k=%d, top_k=%d, reranking=%s)",
-            cleaned_question[:60],
+            "Executing RAG generation (question_chars=%d, retrieval_k=%d, top_k=%d, reranking=%s)",
+            len(cleaned_question),
             retrieval_k,
             effective_top_k,
             use_reranking,
         )
 
         # 2. Retrieve candidates via RetrievalService
+        retrieve_kwargs: dict[str, Any] = {
+            "query": cleaned_question,
+            "top_k": retrieval_k,
+            "filters": filters,
+            "score_threshold": score_threshold,
+        }
         if search_strategy is not None:
-            retrieved_items = await self._retrieval_service.retrieve(
-                query=cleaned_question,
-                top_k=retrieval_k,
-                filters=filters,
-                score_threshold=score_threshold,
-                search_strategy=search_strategy,
-            )
-        else:
-            retrieved_items = await self._retrieval_service.retrieve(
-                query=cleaned_question,
-                top_k=retrieval_k,
-                filters=filters,
-                score_threshold=score_threshold,
-            )
+            retrieve_kwargs["search_strategy"] = search_strategy
+        if tenant is not None:
+            retrieve_kwargs["tenant"] = tenant
+        retrieved_items = await self._retrieval_service.retrieve(**retrieve_kwargs)
 
         # 3. Downstream Reranker (Stage 10) or candidate slicing
         if use_reranking:
@@ -179,6 +200,8 @@ class RAGGenerationService:
         else:
             final_chunks = retrieved_items[:effective_top_k]
             logger.debug("Selected %d context chunk(s) without reranking", len(final_chunks))
+
+        final_chunks = self._restrict_to_candidates(final_chunks, retrieved_items)
 
         # 4. Build application-managed source references (preserving provenance and scores)
         sources: list[SourceReference] = []

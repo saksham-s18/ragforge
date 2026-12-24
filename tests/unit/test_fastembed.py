@@ -49,7 +49,7 @@ def test_fastembed_initialization_defaults() -> None:
     mock_model = DummyMockModel()
     provider = FastEmbedProvider(model=mock_model)
     assert provider.model_name == "BAAI/bge-small-en-v1.5"
-    assert provider.batch_size == 32
+    assert provider.batch_size == 1
     assert provider.dimension == 384
     assert provider.cache_dir is None
     assert provider.threads is None

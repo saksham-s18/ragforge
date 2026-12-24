@@ -25,3 +25,11 @@ class BaseIndexStateStore(ABC):
     @abstractmethod
     async def clear(self) -> None:
         """Clear all indexing state records."""
+
+    @abstractmethod
+    async def count(self) -> int:
+        """Return the total number of tracked document records."""
+
+    @abstractmethod
+    async def close(self) -> None:
+        """Release underlying state store connections or resources."""

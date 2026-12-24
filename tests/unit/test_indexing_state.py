@@ -23,7 +23,7 @@ def _make_record(path: str = "/docs/test.txt", hash_val: str = "hash123") -> Doc
 async def test_in_memory_state_store_lifecycle() -> None:
     """Verify CRUD and count operations on InMemoryIndexStateStore."""
     store = InMemoryIndexStateStore()
-    assert store.count() == 0
+    assert await store.count() == 0
     assert await store.get("/path/doc1.txt") is None
 
     rec1 = _make_record("/path/doc1.txt", "hash_aaa")
@@ -32,7 +32,7 @@ async def test_in_memory_state_store_lifecycle() -> None:
     await store.set(rec1)
     await store.set(rec2)
 
-    assert store.count() == 2
+    assert await store.count() == 2
     fetched = await store.get("/path/doc1.txt")
     assert fetched is not None
     assert fetched.content_hash == "hash_aaa"
@@ -46,7 +46,7 @@ async def test_in_memory_state_store_lifecycle() -> None:
     # Delete
     deleted = await store.delete("/path/doc1.txt")
     assert deleted is True
-    assert store.count() == 1
+    assert await store.count() == 1
     assert await store.get("/path/doc1.txt") is None
 
     # Delete non-existent
@@ -54,7 +54,7 @@ async def test_in_memory_state_store_lifecycle() -> None:
 
     # Clear
     await store.clear()
-    assert store.count() == 0
+    assert await store.count() == 0
     assert await store.get_all() == {}
 
 
@@ -63,19 +63,19 @@ async def test_json_file_state_store_persistence(tmp_path: Path) -> None:
     """Verify JsonFileIndexStateStore persists data to disk and reloads on new instance."""
     state_file = tmp_path / "subdir" / "index_state.json"
     store1 = JsonFileIndexStateStore(file_path=state_file)
-    assert store1.count() == 0
+    assert await store1.count() == 0
 
     rec1 = _make_record(str(tmp_path / "doc1.txt"), "hash_111")
     rec2 = _make_record(str(tmp_path / "doc2.txt"), "hash_222")
 
     await store1.set(rec1)
     await store1.set(rec2)
-    assert store1.count() == 2
+    assert await store1.count() == 2
     assert state_file.exists()
 
     # Re-instantiate pointing to the same file on disk
     store2 = JsonFileIndexStateStore(file_path=state_file)
-    assert store2.count() == 2
+    assert await store2.count() == 2
     loaded_rec1 = await store2.get(str(tmp_path / "doc1.txt"))
     assert loaded_rec1 is not None
     assert loaded_rec1.document_id == rec1.document_id
@@ -86,19 +86,19 @@ async def test_json_file_state_store_persistence(tmp_path: Path) -> None:
     # Delete in store2
     deleted = await store2.delete(str(tmp_path / "doc1.txt"))
     assert deleted is True
-    assert store2.count() == 1
+    assert await store2.count() == 1
 
     # Re-instantiate third instance to verify deletion persisted
     store3 = JsonFileIndexStateStore(file_path=state_file)
-    assert store3.count() == 1
+    assert await store3.count() == 1
     assert await store3.get(str(tmp_path / "doc1.txt")) is None
     assert await store3.get(str(tmp_path / "doc2.txt")) is not None
 
     # Clear
     await store3.clear()
-    assert store3.count() == 0
+    assert await store3.count() == 0
     store4 = JsonFileIndexStateStore(file_path=state_file)
-    assert store4.count() == 0
+    assert await store4.count() == 0
 
 
 @pytest.mark.asyncio
@@ -110,7 +110,7 @@ async def test_json_file_state_store_corrupt_file_handling(tmp_path: Path) -> No
 
     store = JsonFileIndexStateStore(file_path=state_file)
     with pytest.raises(CorruptPersistenceError):
-        store.count()
+        await store.count()
     with pytest.raises(CorruptPersistenceError):
         await store.get("/any/path.txt")
     # Attempting set() must not silently overwrite corrupt disk state
@@ -137,10 +137,10 @@ async def test_json_file_state_store_corrupt_file_handling(tmp_path: Path) -> No
     empty_file = tmp_path / "empty_state.json"
     empty_file.write_text("  \n ", encoding="utf-8")
     empty_store = JsonFileIndexStateStore(file_path=empty_file)
-    assert empty_store.count() == 0
+    assert await empty_store.count() == 0
     rec = _make_record(str(tmp_path / "recovered.txt"), "hash_rec")
     await empty_store.set(rec)
-    assert JsonFileIndexStateStore(file_path=empty_file).count() == 1
+    assert await JsonFileIndexStateStore(file_path=empty_file).count() == 1
 
 
 @pytest.mark.asyncio
@@ -165,7 +165,7 @@ async def test_json_file_state_store_write_failure_rolls_back_in_memory_and_pres
         with pytest.raises(OSError, match="Simulated disk full on set"):
             await store.set(rec2)
     assert state_file.read_text(encoding="utf-8") == baseline_disk
-    assert store.count() == 1
+    assert await store.count() == 1
     assert await store.get(rec1.file_path) is not None
     assert await store.get(rec2.file_path) is None
 
@@ -177,7 +177,7 @@ async def test_json_file_state_store_write_failure_rolls_back_in_memory_and_pres
         with pytest.raises(OSError, match="Simulated disk full on delete"):
             await store.delete(rec1.file_path)
     assert state_file.read_text(encoding="utf-8") == baseline_disk
-    assert store.count() == 1
+    assert await store.count() == 1
     assert await store.get(rec1.file_path) is not None
 
     # 3. Failed clear()
@@ -188,5 +188,5 @@ async def test_json_file_state_store_write_failure_rolls_back_in_memory_and_pres
         with pytest.raises(OSError, match="Simulated disk full on clear"):
             await store.clear()
     assert state_file.read_text(encoding="utf-8") == baseline_disk
-    assert store.count() == 1
+    assert await store.count() == 1
     assert await store.get(rec1.file_path) is not None

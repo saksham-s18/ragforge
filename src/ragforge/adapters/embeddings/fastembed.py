@@ -1,12 +1,19 @@
 import asyncio
+import math
+import os
+import threading
 from collections.abc import Sequence
+from functools import cache
 from pathlib import Path
 from typing import Any
 
-from fastembed import TextEmbedding
+# ONNX Runtime reports usage to its vendor unless this is set before it is imported.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
-from ragforge.domain.exceptions import EmbeddingError, EmbeddingModelNotFoundError
-from ragforge.ports.embeddings import BaseEmbeddingProvider
+from fastembed import TextEmbedding  # noqa: E402
+
+from ragforge.domain.exceptions import EmbeddingError, EmbeddingModelNotFoundError  # noqa: E402
+from ragforge.ports.embeddings import BaseEmbeddingProvider  # noqa: E402
 
 KNOWN_MODEL_DIMENSIONS: dict[str, int] = {
     "BAAI/bge-small-en-v1.5": 384,
@@ -18,6 +25,38 @@ KNOWN_MODEL_DIMENSIONS: dict[str, int] = {
     "snowflake/snowflake-arctic-embed-m": 768,
     "snowflake/snowflake-arctic-embed-l": 1024,
 }
+
+
+def container_cpu_limit(cpu_max: Path = Path("/sys/fs/cgroup/cpu.max")) -> int | None:
+    """CPUs granted by the container's quota, rounded up; None without a quota.
+
+    ONNX Runtime starts one spinning thread per CPU of the *host*. Under a quota of 2 CPUs
+    on a 24-CPU host those threads exhaust the quota and are throttled: one query embedding
+    took 92 ms instead of 7 ms.
+    """
+    try:
+        quota, period = cpu_max.read_text(encoding="ascii").split()
+        return max(1, math.ceil(int(quota) / int(period)))
+    except (OSError, ValueError, ZeroDivisionError):  # no cgroup v2, or "max": no quota
+        return None
+
+
+_load_lock = threading.Lock()
+
+
+@cache
+def _cached_model(model_name: str, cache_dir: str | None, threads: int | None) -> Any:
+    return TextEmbedding(model_name=model_name, cache_dir=cache_dir, threads=threads)
+
+
+def _load_model(model_name: str, cache_dir: str | None, threads: int | None) -> Any:
+    """One copy of a model per process.
+
+    The configured provider and the embedding-space registry usually name the same model;
+    inference sessions are stateless and safe to share between threads.
+    """
+    with _load_lock:
+        return _cached_model(model_name, cache_dir, threads)
 
 
 class FastEmbedProvider(BaseEmbeddingProvider):
@@ -34,7 +73,7 @@ class FastEmbedProvider(BaseEmbeddingProvider):
         model_name: str = "BAAI/bge-small-en-v1.5",
         cache_dir: str | Path | None = None,
         threads: int | None = None,
-        batch_size: int = 32,
+        batch_size: int = 1,
         dimension: int | None = None,
         model: Any | None = None,
     ) -> None:
@@ -43,8 +82,11 @@ class FastEmbedProvider(BaseEmbeddingProvider):
         Args:
             model_name: Name of the FastEmbed supported model.
             cache_dir: Optional custom directory to store downloaded ONNX models.
-            threads: Optional number of threads for ONNX Runtime inference.
-            batch_size: Batch size for embedding computation.
+            threads: Number of threads for ONNX Runtime inference (default: the container's
+                CPU quota, or all CPUs without one).
+            batch_size: Texts per inference. On CPU, 1 is the fastest (nothing is padded to
+                the longest text of the batch) and needs the least memory, which grows with
+                the batch size; the vectors are the same.
             dimension: Optional explicit vector dimension override.
             model: Optional injected TextEmbedding instance (primarily for mocking/testing).
 
@@ -66,10 +108,10 @@ class FastEmbedProvider(BaseEmbeddingProvider):
             self._model = model
         else:
             try:
-                self._model = TextEmbedding(
-                    model_name=self.model_name,
-                    cache_dir=str(self.cache_dir) if self.cache_dir else None,
-                    threads=self.threads,
+                self._model = _load_model(
+                    self.model_name,
+                    str(self.cache_dir) if self.cache_dir else None,
+                    self.threads or container_cpu_limit(),
                 )
             except ValueError as exc:
                 raise EmbeddingModelNotFoundError(

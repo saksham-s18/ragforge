@@ -8,7 +8,7 @@ class InMemoryIndexStateStore(BaseIndexStateStore):
     def __init__(self) -> None:
         self._records: dict[str, DocumentIndexRecord] = {}
 
-    def count(self) -> int:
+    async def count(self) -> int:
         """Return the count of tracked indexed document records."""
         return len(self._records)
 
@@ -33,4 +33,8 @@ class InMemoryIndexStateStore(BaseIndexStateStore):
 
     async def clear(self) -> None:
         """Clear all indexing state records."""
+        self._records.clear()
+
+    async def close(self) -> None:
+        """Release in-memory indexing state resources."""
         self._records.clear()

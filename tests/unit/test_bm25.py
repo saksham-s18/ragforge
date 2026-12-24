@@ -52,7 +52,7 @@ class TestBM25LexicalIndex:
     async def test_empty_index_returns_empty_list(self) -> None:
         """Searching an unpopulated index returns an empty list without error."""
         index = BM25LexicalIndex()
-        assert index.count() == 0
+        assert await index.count() == 0
         assert len(index) == 0
 
         results = await index.search("python programming", top_k=5)
@@ -65,7 +65,7 @@ class TestBM25LexicalIndex:
         chunk = _create_chunk("Deep learning architectures require massive training datasets.")
         await index.index_chunks([chunk])
 
-        assert index.count() == 1
+        assert await index.count() == 1
         stored = await index.get(chunk.id)
         assert stored is not None
         assert stored.id == chunk.id
@@ -198,7 +198,7 @@ class TestBM25LexicalIndex:
         c_v1 = _create_chunk("initial ruby on rails framework", chunk_id=shared_id)
         await index.index_chunks([c_v1])
 
-        assert index.count() == 1
+        assert await index.count() == 1
         assert len(await index.search("ruby", top_k=5)) == 1
         assert len(await index.search("golang", top_k=5)) == 0
 
@@ -206,7 +206,7 @@ class TestBM25LexicalIndex:
         c_v2 = _create_chunk("modern golang microservices architecture", chunk_id=shared_id)
         await index.index_chunks([c_v2])
 
-        assert index.count() == 1
+        assert await index.count() == 1
         # Old term "ruby" must no longer match
         assert len(await index.search("ruby", top_k=5)) == 0
         # New term "golang" matches
@@ -222,10 +222,10 @@ class TestBM25LexicalIndex:
         c2 = _create_chunk("delta epsilon zeta")
         await index.index_chunks([c1, c2])
 
-        assert index.count() == 2
+        assert await index.count() == 2
         deleted = await index.delete_by_chunk_id(c1.id)
         assert deleted is True
-        assert index.count() == 1
+        assert await index.count() == 1
         assert await index.get(c1.id) is None
 
         # Searching for terms from c1 returns nothing
@@ -249,10 +249,10 @@ class TestBM25LexicalIndex:
         c3 = _create_chunk("unrelated relational database notes", doc_id=other_doc_id)
 
         await index.index_chunks([c1, c2, c3])
-        assert index.count() == 3
+        assert await index.count() == 3
 
         await index.delete_by_document_id(target_doc_id)
-        assert index.count() == 1
+        assert await index.count() == 1
 
         # Target document chunks no longer match
         assert await index.search("storage", top_k=5) == []
@@ -263,7 +263,7 @@ class TestBM25LexicalIndex:
 
         # Idempotent re-deletion
         await index.delete_by_document_id(target_doc_id)
-        assert index.count() == 1
+        assert await index.count() == 1
 
     @pytest.mark.asyncio
     async def test_get_by_document_id(self) -> None:
@@ -295,10 +295,10 @@ class TestBM25LexicalIndex:
         chunks = [_create_chunk(f"chunk number {i}") for i in range(5)]
         await index.index_chunks(chunks)
 
-        assert index.count() == 5
+        assert await index.count() == 5
         await index.clear()
 
-        assert index.count() == 0
+        assert await index.count() == 0
         assert len(index) == 0
         assert await index.search("chunk", top_k=5) == []
 
@@ -449,17 +449,17 @@ class TestBM25LexicalIndex:
         """Verify chunks persisted to disk survive process restart and load cleanly."""
         index_file = tmp_path / "lexical_index.json"
         index1 = BM25LexicalIndex(index_file=index_file)
-        assert index1.count() == 0
+        assert await index1.count() == 0
 
         chunk1 = _create_chunk("Persisted distributed systems architecture", chunk_id=uuid4())
         chunk2 = _create_chunk("Machine learning neural network models", chunk_id=uuid4())
         await index1.index_chunks([chunk1, chunk2])
-        assert index1.count() == 2
+        assert await index1.count() == 2
         assert index_file.exists()
 
         # Simulate fresh process startup / restart
         index2 = BM25LexicalIndex(index_file=index_file)
-        assert index2.count() == 2
+        assert await index2.count() == 2
         assert await index2.has_document(chunk1.document_id) is True
         assert await index2.has_document(chunk2.document_id) is True
 
@@ -474,16 +474,16 @@ class TestBM25LexicalIndex:
         api_index = BM25LexicalIndex(index_file=index_file)
         cli_index = BM25LexicalIndex(index_file=index_file)
 
-        assert api_index.count() == 0
-        assert cli_index.count() == 0
+        assert await api_index.count() == 0
+        assert await cli_index.count() == 0
 
         # CLI process indexes a chunk
         chunk = _create_chunk("Cross process synchronized lexical indexing")
         await cli_index.index_chunks([chunk])
-        assert cli_index.count() == 1
+        assert await cli_index.count() == 1
 
         # API process automatically detects file mtime change on next read
-        assert api_index.count() == 1
+        assert await api_index.count() == 1
         results = await api_index.search("synchronized", top_k=5)
         assert len(results) == 1
         assert results[0].chunk.id == chunk.id
@@ -495,14 +495,14 @@ class TestBM25LexicalIndex:
         index = BM25LexicalIndex(index_file=index_file)
         chunk = _create_chunk("Ephemeral chunk to be removed")
         await index.index_chunks([chunk])
-        assert index.count() == 1
+        assert await index.count() == 1
 
         await index.delete_by_chunk_id(chunk.id)
-        assert index.count() == 0
+        assert await index.count() == 0
 
         # Re-read from disk to confirm deletion persisted
         fresh_index = BM25LexicalIndex(index_file=index_file)
-        assert fresh_index.count() == 0
+        assert await fresh_index.count() == 0
 
     @pytest.mark.asyncio
     async def test_file_persistence_corrupted_file_recovery(self, tmp_path: Path) -> None:
@@ -551,12 +551,12 @@ class TestBM25LexicalIndex:
         index = BM25LexicalIndex(index_file=index_file)
         chunk = _create_chunk("Content that will be deleted along with file")
         await index.index_chunks([chunk])
-        assert index.count() == 1
+        assert await index.count() == 1
         assert index_file.exists()
 
         index_file.unlink()
         assert not index_file.exists()
-        assert index.count() == 0
+        assert await index.count() == 0
         assert await index.has_document(chunk.document_id) is False
 
     @pytest.mark.asyncio
@@ -606,7 +606,7 @@ class TestBM25LexicalIndex:
 
         # Round-trip reconstruction and retrieval equivalence
         reloaded = BM25LexicalIndex(index_file=index_file)
-        assert reloaded.count() == 1
+        assert await reloaded.count() == 1
         loaded_chunk = await reloaded.get(chunk.id)
         assert loaded_chunk is not None
         assert loaded_chunk.dense_vector is None
@@ -654,7 +654,7 @@ class TestBM25LexicalIndex:
         index_file.write_text(json.dumps(legacy_payload, indent=2), encoding="utf-8")
 
         index = BM25LexicalIndex(index_file=index_file)
-        assert index.count() == 1
+        assert await index.count() == 1
         loaded = await index.get(chunk_id)
         assert loaded is not None
         assert loaded.dense_vector is None
@@ -712,7 +712,7 @@ class TestBM25LexicalIndex:
         # Disk file must still contain the previous valid v2 snapshot
         assert index_file.read_text(encoding="utf-8") == original_disk
         # In-memory index must also be rolled back consistently
-        assert index.count() == 1
+        assert await index.count() == 1
         assert await index.get(c1.id) is not None
         assert await index.get(c2.id) is None
         assert await index.search("beta") == []
@@ -724,13 +724,13 @@ class TestBM25LexicalIndex:
         index_file.write_text("   \n ", encoding="utf-8")
 
         index = BM25LexicalIndex(index_file=index_file)
-        assert index.count() == 0
+        assert await index.count() == 0
         assert await index.search("anything") == []
 
         await index.index_chunks([_create_chunk("Temporary chunk")])
-        assert index.count() == 1
+        assert await index.count() == 1
         await index.clear()
-        assert index.count() == 0
+        assert await index.count() == 0
 
         persisted = json.loads(index_file.read_text(encoding="utf-8"))
         assert persisted["version"] == 2

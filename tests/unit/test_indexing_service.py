@@ -64,7 +64,7 @@ async def test_indexing_empty_directory(
     assert result.vectors_upserted == 0
     assert result.duration_seconds >= 0.0
     assert result.is_success is True
-    assert store.count() == 0
+    assert await store.count() == 0
 
 
 # 2. Missing path
@@ -100,7 +100,7 @@ async def test_indexing_single_document(
     assert result.failed_documents == 0
     assert result.chunks_created >= 1
     assert result.vectors_upserted == result.chunks_created
-    assert store.count() == result.chunks_created
+    assert await store.count() == result.chunks_created
 
     # Test index_document helper directly
     doc2 = tmp_path / "single2.md"
@@ -170,8 +170,8 @@ async def test_new_document_indexing(
     assert result.updated_documents == 0
     assert result.skipped_documents == 0
     assert result.documents[0].status == IndexingStatus.INDEXED
-    assert state.count() == 1
-    assert store.count() > 0
+    assert await state.count() == 1
+    assert await store.count() > 0
 
 
 # 7. Unchanged document skipped
@@ -187,7 +187,7 @@ async def test_unchanged_document_skipped(
     # First run indexes
     first_res = await service.index_path(doc_file)
     assert first_res.indexed_documents == 1
-    initial_chunks = store.count()
+    initial_chunks = await store.count()
 
     # Second run should skip
     second_res = await service.index_path(doc_file)
@@ -201,7 +201,7 @@ async def test_unchanged_document_skipped(
     assert second_res.documents[0].status == IndexingStatus.SKIPPED
 
     # Ensure store count was completely untouched
-    assert store.count() == initial_chunks
+    assert await store.count() == initial_chunks
 
 
 # 8. Changed document re-indexed
@@ -249,7 +249,7 @@ async def test_stale_chunks_removed_on_update(
     assert res1.indexed_documents == 1
     old_chunk_count = res1.chunks_created
     assert old_chunk_count >= 2
-    assert store.count() == old_chunk_count
+    assert await store.count() == old_chunk_count
 
     # Replace with very short text generating only 1 chunk
     short_text = "Just a short single sentence."
@@ -261,7 +261,7 @@ async def test_stale_chunks_removed_on_update(
     assert res2.vectors_upserted == 1
 
     # Stale chunks from version 1 must be gone; only the 1 new chunk remains
-    assert store.count() == 1
+    assert await store.count() == 1
 
 
 # 10. Batch embedding
@@ -324,7 +324,7 @@ async def test_multiple_documents_indexing(
     assert result.skipped_documents == 0
     assert result.failed_documents == 0
     assert result.chunks_created >= 5
-    assert store.count() == result.chunks_created
+    assert await store.count() == result.chunks_created
 
 
 # 12. One document failure does not corrupt successful results
@@ -347,7 +347,7 @@ async def test_one_document_failure_isolation(
     assert result.failed_documents == 1
     assert len(result.errors) == 1
     assert "empty or contains only whitespace" in result.errors[0]
-    assert store.count() >= 1
+    assert await store.count() >= 1
 
 
 # 13. Deterministic processing order
@@ -467,7 +467,7 @@ async def test_force_reindex_unchanged_document(
     assert res3.skipped_documents == 0
     assert res3.documents[0].status == IndexingStatus.UPDATED
     assert res3.documents[0].document_id == doc_id_1
-    assert store.count() > 0
+    assert await store.count() > 0
 
 
 # 18. Force reindex causes embedding and upsert work
@@ -524,25 +524,25 @@ async def test_force_reindex_restores_cleared_vector_store(
 
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
-    original_chunks = store.count()
+    original_chunks = await store.count()
     assert original_chunks > 0
-    assert state.count() == 1
+    assert await state.count() == 1
 
     # Simulate Qdrant data loss / clear out-of-band while state store file remains
     await store.clear()
-    assert store.count() == 0
+    assert await store.count() == 0
 
     # Normal run skips because state store still has record
     res2 = await service.index_path(doc_file, force=False)
     assert res2.skipped_documents == 1
-    assert store.count() == 0  # Still empty!
+    assert await store.count() == 0  # Still empty!
 
     # Run with force=True: repopulates vector store
     res3 = await service.index_path(doc_file, force=True)
     assert res3.updated_documents == 1
     assert res3.skipped_documents == 0
-    assert store.count() == original_chunks
-    assert state.count() == 1
+    assert await store.count() == original_chunks
+    assert await state.count() == 1
 
 
 # 20. Safe update order: new upsert failure leaves old vectors and state intact
@@ -559,7 +559,7 @@ async def test_safe_update_order_upsert_failure_preserves_old_vectors(
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
     v1_doc_id = res1.documents[0].document_id
-    v1_chunk_count = store.count()
+    v1_chunk_count = await store.count()
     assert v1_chunk_count > 0
 
     # Modify content: version 2
@@ -576,7 +576,7 @@ async def test_safe_update_order_upsert_failure_preserves_old_vectors(
         await service.index_path(doc_file)
 
     # CRITICAL: Old vectors for v1 must STILL BE IN STORE (safe ordering guarantees no prior delete)
-    assert store.count() == v1_chunk_count
+    assert await store.count() == v1_chunk_count
     for chunk in store._storage.values():
         assert chunk.document_id == v1_doc_id
 
@@ -644,7 +644,7 @@ async def test_safe_update_order_successful_update_replaces_vectors(
     assert v1_doc_id == v2_doc_id
 
     # Verify old chunks were replaced by new chunks for the same document ID
-    assert store.count() > 0
+    assert await store.count() > 0
     for chunk in store._storage.values():
         assert chunk.document_id == v2_doc_id
         assert chunk.id not in v1_chunk_ids
@@ -697,8 +697,8 @@ async def test_hybrid_indexing_new_document_indexes_both_stores(
     result = await service.index_path(doc_file)
     assert result.indexed_documents == 1
     assert result.chunks_created >= 1
-    assert store.count() == result.chunks_created
-    assert lexical.count() == result.chunks_created
+    assert await store.count() == result.chunks_created
+    assert await lexical.count() == result.chunks_created
 
     # Verify document is searchable in lexical index
     lex_results = await lexical.search("terminology")
@@ -724,14 +724,14 @@ async def test_hybrid_indexing_unchanged_document_skips_both_stores(
 
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
-    initial_store_count = store.count()
-    initial_lex_count = lexical.count()
+    initial_store_count = await store.count()
+    initial_lex_count = await lexical.count()
 
     res2 = await service.index_path(doc_file)
     assert res2.skipped_documents == 1
     assert res2.indexed_documents == 0
-    assert store.count() == initial_store_count
-    assert lexical.count() == initial_lex_count
+    assert await store.count() == initial_store_count
+    assert await lexical.count() == initial_lex_count
 
 
 @pytest.mark.asyncio
@@ -759,8 +759,8 @@ async def test_hybrid_indexing_changed_document_updates_both_stores(
     assert len(await lexical.search("giraffe")) >= 1
 
     # Vector store count matches new chunk count
-    assert store.count() == res2.chunks_created
-    assert lexical.count() == res2.chunks_created
+    assert await store.count() == res2.chunks_created
+    assert await lexical.count() == res2.chunks_created
 
 
 @pytest.mark.asyncio
@@ -780,8 +780,8 @@ async def test_hybrid_indexing_stale_chunks_removed_from_both_stores(
 
     res1 = await service.index_path(doc_file)
     assert res1.chunks_created >= 2
-    assert store.count() == res1.chunks_created
-    assert lexical.count() == res1.chunks_created
+    assert await store.count() == res1.chunks_created
+    assert await lexical.count() == res1.chunks_created
 
     # Replace with single chunk document
     doc_file.write_text("Short single sentence.", encoding="utf-8")
@@ -789,8 +789,8 @@ async def test_hybrid_indexing_stale_chunks_removed_from_both_stores(
     assert res2.updated_documents == 1
     assert res2.chunks_created == 1
 
-    assert store.count() == 1
-    assert lexical.count() == 1
+    assert await store.count() == 1
+    assert await lexical.count() == 1
 
 
 @pytest.mark.asyncio
@@ -806,14 +806,14 @@ async def test_hybrid_indexing_force_refreshes_both_stores(
     doc_file.write_text("Document to force reindex.", encoding="utf-8")
 
     await service.index_path(doc_file)
-    assert store.count() >= 1
-    assert lexical.count() >= 1
+    assert await store.count() >= 1
+    assert await lexical.count() >= 1
 
     res_force = await service.index_path(doc_file, force=True)
     assert res_force.updated_documents == 1
     assert res_force.skipped_documents == 0
-    assert store.count() == res_force.chunks_created
-    assert lexical.count() == res_force.chunks_created
+    assert await store.count() == res_force.chunks_created
+    assert await lexical.count() == res_force.chunks_created
 
 
 @pytest.mark.asyncio
@@ -862,7 +862,7 @@ async def test_hybrid_indexing_state_not_persisted_on_unsuccessful_sync(
     assert record is None
 
     # Rollback must have deleted the newly upserted chunks from vector store
-    assert store.count() == 0
+    assert await store.count() == 0
 
 
 @pytest.mark.asyncio
@@ -878,14 +878,14 @@ async def test_hybrid_indexing_delete_document_removes_from_all_stores(
     doc_file.write_text("Content to be deleted.", encoding="utf-8")
 
     await service.index_path(doc_file)
-    assert store.count() >= 1
-    assert lexical.count() >= 1
+    assert await store.count() >= 1
+    assert await lexical.count() >= 1
     assert await state.get(str(doc_file.resolve())) is not None
 
     deleted = await service.delete_document(doc_file)
     assert deleted is True
-    assert store.count() == 0
-    assert lexical.count() == 0
+    assert await store.count() == 0
+    assert await lexical.count() == 0
     assert await state.get(str(doc_file.resolve())) is None
 
     # Deleting again returns False
@@ -923,8 +923,8 @@ async def test_hybrid_indexing_partial_lexical_failure_rolls_back_both_stores(
     assert record is None
 
     # Rollback must have deleted chunks from BOTH vector store AND lexical index
-    assert store.count() == 0
-    assert lexical.count() == 0
+    assert await store.count() == 0
+    assert await lexical.count() == 0
 
 
 @pytest.mark.asyncio
@@ -945,20 +945,20 @@ async def test_hybrid_indexing_reindexes_when_lexical_index_is_missing_document(
     # First, run normal indexing
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
-    assert store.count() >= 1
-    assert lexical.count() >= 1
+    assert await store.count() >= 1
+    assert await lexical.count() >= 1
 
     # Simulate empty lexical index (e.g. after restart or previous dense-only indexing)
     await lexical.clear()
-    assert lexical.count() == 0
+    assert await lexical.count() == 0
 
     # Second run without force: state store hash matches, BUT lexical index is missing chunks
     res2 = await service.index_path(doc_file, force=False)
     # Must NOT skip! Must reindex so lexical store is restored
     assert res2.skipped_documents == 0
     assert res2.updated_documents == 1
-    assert store.count() == res2.chunks_created
-    assert lexical.count() == res2.chunks_created
+    assert await store.count() == res2.chunks_created
+    assert await lexical.count() == res2.chunks_created
 
 
 @pytest.mark.asyncio
@@ -976,8 +976,8 @@ async def test_forced_reindex_succeeds_both_stores(
     # Initial indexing
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
-    assert store.count() >= 1
-    assert lexical.count() >= 1
+    assert await store.count() >= 1
+    assert await lexical.count() >= 1
     doc_id = res1.documents[0].document_id
 
     # Forced reindex
@@ -985,8 +985,8 @@ async def test_forced_reindex_succeeds_both_stores(
     assert res2.is_success is True
     assert res2.updated_documents == 1
     assert res2.skipped_documents == 0
-    assert store.count() == res1.chunks_created
-    assert lexical.count() == res1.chunks_created
+    assert await store.count() == res1.chunks_created
+    assert await lexical.count() == res1.chunks_created
 
     # Verify document record preserved in state
     rec = await state.get(str(doc_file.resolve()))
@@ -1015,9 +1015,9 @@ async def test_forced_reindex_failure_restores_committed_chunks_when_doc_id_matc
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
     doc_id = res1.documents[0].document_id
-    initial_chunks = store.count()
+    initial_chunks = await store.count()
     assert initial_chunks >= 1
-    assert lexical.count() == initial_chunks
+    assert await lexical.count() == initial_chunks
 
     # Record initial chunk contents and IDs
     original_vector_chunks = await store.get_by_document_id(doc_id)
@@ -1044,8 +1044,8 @@ async def test_forced_reindex_failure_restores_committed_chunks_when_doc_id_matc
         await service.index_path(doc_file, force=True)
 
     # 4. Assert D: Previously committed chunks remain available after rollback in both stores
-    assert store.count() == initial_chunks
-    assert lexical.count() == initial_chunks
+    assert await store.count() == initial_chunks
+    assert await lexical.count() == initial_chunks
 
     restored_vector_chunks = await store.get_by_document_id(doc_id)
     assert len(restored_vector_chunks) == initial_chunks
@@ -1076,7 +1076,7 @@ async def test_forced_reindex_failure_restores_committed_chunks_when_doc_id_matc
     assert state_after.content_hash == initial_state_record.content_hash
 
     # 6. Assert G: Vector and lexical indexes remain consistent
-    assert store.count() == lexical.count()
+    assert await store.count() == await lexical.count()
 
 
 @pytest.mark.asyncio
@@ -1095,7 +1095,7 @@ async def test_forced_reindex_failure_removes_newly_introduced_chunks(
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
     doc_id = res1.documents[0].document_id
-    assert store.count() == 1
+    assert await store.count() == 1
     initial_chunk_id = (await store.get_by_document_id(doc_id))[0].id
 
     # Monkeypatch chunker to inject an extra, newly introduced chunk during forced reindex
@@ -1139,8 +1139,8 @@ async def test_forced_reindex_failure_removes_newly_introduced_chunks(
 
     # CRITICAL: The original chunk MUST remain present
     assert await store.get(initial_chunk_id) is not None
-    assert store.count() == 1
-    assert lexical.count() == 1
+    assert await store.count() == 1
+    assert await lexical.count() == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1171,8 +1171,8 @@ async def test_identical_content_at_distinct_paths_and_same_filename_across_dirs
 
     res = await service.index_path(tmp_path)
     assert res.indexed_documents == 2
-    assert store.count() == 2
-    assert lexical.count() == 2
+    assert await store.count() == 2
+    assert await lexical.count() == 2
 
     rec_a = await state.get(str(file_a.resolve()))
     rec_b = await state.get(str(file_b.resolve()))
@@ -1198,8 +1198,8 @@ async def test_identical_content_at_distinct_paths_and_same_filename_across_dirs
     assert await service.delete_document(file_a) is True
     assert await state.get(str(file_a.resolve())) is None
     assert await state.get(str(file_b.resolve())) is not None
-    assert store.count() == 1
-    assert lexical.count() == 1
+    assert await store.count() == 1
+    assert await lexical.count() == 1
     assert len(await store.get_by_document_id(rec_b.document_id)) == 1
     lex_hits = await lexical.search("compliance policy", top_k=5)
     assert len(lex_hits) == 1
@@ -1228,8 +1228,8 @@ async def test_repeated_indexing_same_path_is_deterministic(
 
     assert doc_id_1 == doc_id_2
     assert chunk_ids_1 == chunk_ids_2
-    assert store.count() == 1
-    assert lexical.count() == 1
+    assert await store.count() == 1
+    assert await lexical.count() == 1
     assert (await state.get(str(doc.resolve()))) is not None
 
 
@@ -1350,8 +1350,8 @@ async def test_legacy_shared_id_migration_preserves_unmigrated_sibling_and_warns
     assert res_b.warnings == []
     assert await store.get_by_document_id(shared_old_id) == []
     assert await lexical.get_by_document_id(shared_old_id) == []
-    assert store.count() == 2
-    assert lexical.count() == 2
+    assert await store.count() == 2
+    assert await lexical.count() == 2
 
 
 @pytest.mark.asyncio
@@ -1719,8 +1719,8 @@ async def test_pruning_disabled_by_default_and_opt_in_scoping_and_failure_safety
     assert res_no_prune.pruned_documents == 0
     assert res_no_prune.stale_documents == [str(stale_file.resolve())]
     assert await state.get(str(stale_file.resolve())) is not None
-    assert store.count() == 4
-    assert lexical.count() == 4
+    assert await store.count() == 4
+    assert await lexical.count() == 4
 
     # 2. Single-file target with prune_missing=True -> rejected loudly
     with pytest.raises(ValueError, match="only supported for directory"):
@@ -1751,8 +1751,8 @@ async def test_pruning_disabled_by_default_and_opt_in_scoping_and_failure_safety
     # Sibling dir and coll_b records were NEVER touched
     assert await state.get(str(sibling_stale.resolve())) is not None
     assert await state.get(str(other_coll_stale.resolve())) is not None
-    assert store.count() == 3
-    assert lexical.count() == 3
+    assert await store.count() == 3
+    assert await lexical.count() == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1879,8 +1879,8 @@ async def test_pruning_skips_on_indexing_failure_disappeared_file_and_permission
     disappeared.write_text("Vanishes between discover and load.", encoding="utf-8")
 
     await service.index_path(docs)
-    assert store.count() == 3
-    assert lexical.count() == 3
+    assert await store.count() == 3
+    assert await lexical.count() == 3
 
     # 1. File vanishes between discover and load -> FAILED once, no PRUNED, no deletion
     gone.unlink()
@@ -2064,7 +2064,7 @@ async def test_cross_store_partial_batch_state_failure_rollback_failure_and_jour
 
     # 1. Partial single-call batch apply + failure inside vector_store.upsert -> full rollback
     real_upsert = store.upsert
-    chunk_count_before = store.count()
+    chunk_count_before = await store.count()
     assert chunk_count_before == 0
 
     async def partial_failing_upsert(chunks: object) -> None:
@@ -2078,13 +2078,13 @@ async def test_cross_store_partial_batch_state_failure_rollback_failure_and_jour
     with pytest.raises(VectorStoreError, match="Partial vector upsert failure"):
         await service.index_path(doc_file)
     store.upsert = real_upsert  # type: ignore[method-assign]
-    assert store.count() == 0
-    assert lexical.count() == 0
+    assert await store.count() == 0
+    assert await lexical.count() == 0
 
     # Succeed initial index (v1)
     res1 = await service.index_path(doc_file)
     assert res1.indexed_documents == 1
-    assert store.count() >= 2
+    assert await store.count() >= 2
     v1_hash = res1.documents[0].content_hash
     v1_ids = {c.id for c in store._storage.values()}
 
@@ -2109,7 +2109,7 @@ async def test_cross_store_partial_batch_state_failure_rollback_failure_and_jour
     assert rec_after_state_fail is not None
     assert rec_after_state_fail.content_hash == v1_hash
     assert {c.id for c in store._storage.values()} == v1_ids
-    assert lexical.count() == len(v1_ids)
+    assert await lexical.count() == len(v1_ids)
 
     # 3. Retry succeeds cleanly
     res2 = await service.index_path(doc_file)
@@ -2548,7 +2548,7 @@ async def test_multi_doc_state_persistence_and_partial_cleanup_recovery(
     assert (await state.get(str(doc2.resolve()))).content_hash == old2_hash  # type: ignore[union-attr]
     assert await store.get(old1_cid) is not None
     assert await store.get(old2_cid) is not None
-    assert store.count() == 2 and lexical.count() == 2
+    assert await store.count() == 2 and await lexical.count() == 2
 
     # Retry succeeds and leaves both at v2
     assert (await service.index_path(tmp_path)).updated_documents == 2
@@ -2616,7 +2616,7 @@ async def test_multi_doc_state_persistence_and_partial_cleanup_recovery(
     assert res_recover.skipped_documents == 1
     assert res_recover.updated_documents == 1
     assert await store.get(v2_2_cid) is None
-    assert store.count() == 2 and lexical.count() == 2
+    assert await store.count() == 2 and await lexical.count() == 2
 
 
 @pytest.mark.asyncio
@@ -2793,8 +2793,8 @@ async def test_fingerprint_rejects_non_json_native_and_tracks_partial_lexical_wr
         await service.index_path(doc)
     lexical.index_chunks = real_lex_index  # type: ignore[method-assign]
 
-    assert store.count() == 0
-    assert lexical.count() == 0
+    assert await store.count() == 0
+    assert await lexical.count() == 0
 
 
 @pytest.mark.parametrize("blank_name", ["", "   ", "\t\n"])

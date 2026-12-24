@@ -101,7 +101,7 @@ class JsonFileIndexStateStore(BaseIndexStateStore):
             self._records = previous_records
             raise
 
-    def count(self) -> int:
+    async def count(self) -> int:
         """Return the count of tracked indexed document records."""
         self._ensure_loaded()
         return len(self._records)
@@ -139,3 +139,7 @@ class JsonFileIndexStateStore(BaseIndexStateStore):
         previous_records = dict(self._records)
         self._records.clear()
         self._save_with_rollback(previous_records)
+
+    async def close(self) -> None:
+        """Release resources held by the JSON state store (idempotent no-op)."""
+        return None

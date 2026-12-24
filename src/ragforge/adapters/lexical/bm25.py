@@ -263,7 +263,7 @@ class BM25LexicalIndex(BaseLexicalIndex):
         self._save_to_disk()
         return True
 
-    def count(self) -> int:
+    async def count(self) -> int:
         """Return the total number of indexed chunks."""
         self._ensure_loaded()
         return len(self._chunks)
@@ -294,6 +294,10 @@ class BM25LexicalIndex(BaseLexicalIndex):
         previous_chunks = list(self._chunks.values()) if self.index_file is not None else None
         self._reset_in_memory_state()
         self._save_with_rollback(previous_chunks)
+
+    async def close(self) -> None:
+        """Release resources held by the lexical index (idempotent no-op)."""
+        return None
 
     def _remove_chunk(self, chunk_id: UUID) -> None:
         """Internal helper to atomically purge a chunk from all internal indices."""

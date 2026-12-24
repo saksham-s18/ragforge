@@ -1,0 +1,9 @@
+# Allow-list: nothing enters the build context (or can leak into a layer) by accident.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!alembic.ini
+!src/**
+**/__pycache__
+**/*.pyc
