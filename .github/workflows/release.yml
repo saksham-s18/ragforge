@@ -1,0 +1,113 @@
+name: Release
+
+# Prepared, not active. Started by hand only. The deploy job is skipped until the repository
+# variable DEPLOY_ENABLED is 'true', and it uses the 'production' environment: configure
+# required reviewers there. See docs/deployment.md.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to release (CI must have passed for it)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GRYPE: anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      checks: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image: ${{ steps.name.outputs.name }}@${{ steps.push.outputs.digest }}
+      revision: ${{ steps.name.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - id: name
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >>"$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+      - name: Every CI job passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.name.outputs.revision }}
+        run: |
+          for job in "CI Checks" "Dependencies and secrets" \
+            "Live PostgreSQL, Qdrant and Kafka" "Image, scan and deployment rehearsal"; do
+            conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REVISION/check-runs" -X GET \
+              -f check_name="$job" --jq '.check_runs[0].conclusion // "missing"')
+            echo "$job: $conclusion"
+            [ "$conclusion" = success ]
+          done
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ragforge:candidate
+          build-args: REVISION=${{ steps.name.outputs.revision }}
+      - name: Known vulnerabilities (fixable, high or critical)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            "$GRYPE" docker:ragforge:candidate --only-fixed --fail-on high
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          sbom: true
+          tags: ${{ steps.name.outputs.name }}:${{ steps.name.outputs.revision }}
+          build-args: REVISION=${{ steps.name.outputs.revision }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  deploy:
+    needs: image
+    if: vars.DEPLOY_ENABLED == 'true'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.image.outputs.revision }}
+          persist-credentials: false
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          SSH_TARGET: ${{ secrets.DEPLOY_SSH_TARGET }}
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          install -m 700 -d ~/.ssh
+          (umask 077 && printf '%s\n' "$SSH_KEY" >~/.ssh/id && printf '%s\n' "$SSH_KNOWN_HOSTS" >~/.ssh/known_hosts)
+          # /opt/ragforge/deploy.env on the host exports the variables deploy.sh needs; the
+          # settings and secrets themselves never pass through GitHub.
+          tar -C deploy -c compose.production.yml deploy.sh smoke_test.py |
+            ssh -i ~/.ssh/id "$SSH_TARGET" 'tar -C /opt/ragforge -x'
+          ssh -i ~/.ssh/id "$SSH_TARGET" \
+            "set -a && . /opt/ragforge/deploy.env && set +a && bash /opt/ragforge/deploy.sh '$IMAGE'"
