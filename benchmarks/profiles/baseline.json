@@ -1,0 +1,14 @@
+{
+  "dataset": {"seed": 1337, "tenants": 2, "documents_per_collection": 1000, "queries_per_collection": 60},
+  "workload": {"concurrency": 8, "warmup_seconds": 5, "measure_seconds": 20, "repetitions": 1, "timeout_seconds": 30},
+  "pipeline": {"embedding_provider": "deterministic", "indexing_workers": 1, "outbox_publishers": 1, "kafka_partitions": 6},
+  "params": {
+    "ingestion": {"sizes": [500], "concurrency_levels": [1, 8, 32]},
+    "retrieval": {"concurrency_levels": [1, 8, 32]},
+    "workers": {"indexer_counts": [1, 2, 3, 6], "publisher_counts": [1, 2, 4], "backlog_documents": 600},
+    "migration": {"sizes": [100, 500, 1000], "failed_fraction": 0.6, "drift_points": 25},
+    "multitenant": {"noisy_documents": 1000, "noisy_concurrency": 32, "freshness_probes": 5},
+    "reliability": {"batch_documents": 300, "outage_seconds": 15, "sustained_seconds": 300},
+    "components": {"queries_per_strategy": 200, "profile_queries": 300}
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "dataset": {"tenants": 2, "documents_per_collection": 40, "queries_per_collection": 10},
+  "workload": {"concurrency": 4, "warmup_seconds": 1, "measure_seconds": 5},
+  "params": {
+    "ingestion": {"sizes": [40], "concurrency_levels": [4], "warmup_documents": 5},
+    "workers": {"indexer_counts": [1, 2], "publisher_counts": [1], "backlog_documents": 60},
+    "migration": {"sizes": [40], "drift_points": 5},
+    "multitenant": {"noisy_documents": 150, "freshness_probes": 2},
+    "reliability": {"batch_documents": 60, "outage_seconds": 5, "sustained_seconds": 60},
+    "components": {"queries_per_strategy": 50, "profile_queries": 50}
+  }
+}
