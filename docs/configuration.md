@@ -81,6 +81,9 @@ are the development defaults.
 | `RAGFORGE_LLM_FALLBACK_MODEL` | `gpt-6-luna` | Fallback LLM model identifier |
 | `RAGFORGE_LLM_TEMPERATURE` | `0.0` | Default sampling temperature for LLM generation |
 | `RAGFORGE_LLM_MAX_TOKENS` | `4096` | Default maximum token count for generated completions. Reasoning models spend part of it before the answer |
+| `RAGFORGE_RAG_PROMPT_VERSION` | `1` | Prompt for answers: 2 asks for inline citations and a status (answered, partial, conflicting, insufficient) and returns citations and checked claims; 1 is the plain prompt of earlier releases |
+| `RAGFORGE_CLAIM_VERIFICATION` | `lexical` | How the claims of an answer are checked (prompt version 2): lexical compares words, numbers and negation at no cost; llm asks the configured model, which understands paraphrases and costs a second call per answer |
+| `RAGFORGE_WITHHOLD_UNSUPPORTED_ANSWERS` | `False` | Refuse instead of returning an answer of which no claim has any support in the documents (prompt version 2) |
 | `RAGFORGE_LLM_TIMEOUT` | `30.0` | HTTP client timeout in seconds for LLM generation requests |
 | `RAGFORGE_INDEXING_BATCH_SIZE` | `32` | Default batch size for chunk embedding and upserting |
 | `RAGFORGE_INDEX_STATE_FILE` | `.ragforge/index_state.json` | Path to JSON file tracking document indexing state and content hashes |

@@ -12,9 +12,9 @@ from ragforge.api.limits import RequestLimiter
 from ragforge.api.security import authenticate_request, effective_settings, request_limiter
 from ragforge.api.validation import single_line_text, storable_text
 from ragforge.core.config import Settings, get_settings
-from ragforge.domain.enums import ApiScope, SearchStrategy
+from ragforge.domain.enums import AnswerStatus, ApiScope, SearchStrategy
 from ragforge.domain.exceptions import RAGForgeError
-from ragforge.domain.models import SourceReference, TenantContext
+from ragforge.domain.models import AnswerCitation, AnswerClaim, SourceReference, TenantContext
 from ragforge.services.api_credentials import ApiCredentialService
 from ragforge.services.distributed_ingestion import derive_collection_uuid
 from ragforge.services.rag import RAGGenerationService
@@ -94,6 +94,17 @@ class QueryResponse(BaseModel):
     sources: list[SourceReference] = Field(default_factory=list)
     provider: str
     model: str
+    status: AnswerStatus | None = Field(
+        default=None,
+        description="How far the documents answer the question (prompt version 2 only)",
+    )
+    citations: list[AnswerCitation] = Field(
+        default_factory=list, description="The places that the numbers in the answer refer to"
+    )
+    claims: list[AnswerClaim] = Field(
+        default_factory=list,
+        description="Sentences of the answer with the result of an automatic check",
+    )
 
 
 @router.post(
@@ -184,6 +195,9 @@ async def query_documents(
             sources=rag_response.sources,
             provider=rag_response.provider,
             model=rag_response.model,
+            status=rag_response.status,
+            citations=rag_response.citations,
+            claims=rag_response.claims,
         )
     except RAGForgeError as exc:
         status_code, detail = map_domain_exception(exc)

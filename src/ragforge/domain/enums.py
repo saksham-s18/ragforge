@@ -84,6 +84,26 @@ class OutboxEventStatus(StrEnum):
     DEAD_LETTER = "dead_letter"
 
 
+class AnswerStatus(StrEnum):
+    """How far the documents answer a question."""
+
+    ANSWERED = "answered"
+    PARTIAL = "partial"
+    # The documents contradict each other; the answer says how.
+    CONFLICTING = "conflicting"
+    INSUFFICIENT = "insufficient"
+
+
+class ClaimStatus(StrEnum):
+    """What the documents say about one sentence of an answer."""
+
+    SUPPORTED = "supported"
+    # Similar words but not the same statement, or no citation that a reader could check.
+    WEAK = "weak"
+    UNSUPPORTED = "unsupported"
+    CONTRADICTORY = "contradictory"
+
+
 class ApiScope(StrEnum):
     """Least-privilege permissions grantable to an API credential."""
 

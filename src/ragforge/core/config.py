@@ -180,6 +180,29 @@ class Settings(BaseSettings):
             "part of it before the answer"
         ),
     )
+    rag_prompt_version: Literal["1", "2"] = Field(
+        default="1",
+        description=(
+            "Prompt for answers: 2 asks for inline citations and a status (answered, partial, "
+            "conflicting, insufficient) and returns citations and checked claims; 1 is the "
+            "plain prompt of earlier releases"
+        ),
+    )
+    claim_verification: Literal["lexical", "llm"] = Field(
+        default="lexical",
+        description=(
+            "How the claims of an answer are checked (prompt version 2): lexical compares words, "
+            "numbers and negation at no cost; llm asks the configured model, which understands "
+            "paraphrases and costs a second call per answer"
+        ),
+    )
+    withhold_unsupported_answers: bool = Field(
+        default=False,
+        description=(
+            "Refuse instead of returning an answer of which no claim has any support in the "
+            "documents (prompt version 2)"
+        ),
+    )
     llm_timeout: float = Field(
         default=30.0,
         gt=0.0,

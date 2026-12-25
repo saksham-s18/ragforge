@@ -61,12 +61,14 @@ from ragforge.ports.retrieval_authority import BaseTenantChunkAuthority
 from ragforge.ports.state import BaseIndexStateStore
 from ragforge.ports.vector_store import BaseVectorStore
 from ragforge.services.api_credentials import ApiCredentialService
+from ragforge.services.claim_verifier import LLMClaimVerifier
 from ragforge.services.distributed_ingestion import (
     DistributedIngestionService,
     EmbeddingSpaceProvisioning,
 )
 from ragforge.services.indexing import IndexingService
 from ragforge.services.llm_router import LLMRouter
+from ragforge.services.prompt import build_prompt_builder
 from ragforge.services.rag import RAGGenerationService
 from ragforge.services.reconciliation import QdrantReconciliationService
 from ragforge.services.retrieval import RetrievalService
@@ -567,6 +569,11 @@ def get_rag_service(
         hybrid_candidate_k=app_settings.hybrid_candidate_k,
         rerank_timeout_seconds=app_settings.rerank_timeout_seconds,
         metrics=get_metrics(request) if request is not None else None,
+        prompt_builder=build_prompt_builder(app_settings.rag_prompt_version),
+        claim_verifier=(
+            LLMClaimVerifier(llm_router) if app_settings.claim_verification == "llm" else None
+        ),
+        withhold_unsupported=app_settings.withhold_unsupported_answers,
     )
     if request is not None:
         request.app.state.rag_service = service
