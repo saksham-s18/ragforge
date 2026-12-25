@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 import os
 import socket
 import subprocess
@@ -10,6 +11,7 @@ import zipfile
 from typing import Any
 
 import pytest
+from lxml import etree
 
 from ragforge.domain.enums import MimeType
 from ragforge.domain.exceptions import (
@@ -19,7 +21,7 @@ from ragforge.domain.exceptions import (
     ExtractionTimeoutError,
 )
 from ragforge.domain.layout import BlockKind
-from ragforge.extraction import runner
+from ragforge.extraction import child, html, runner
 from ragforge.extraction.formats import detect_format, extract
 from ragforge.extraction.lines import Line, reading_order
 from ragforge.extraction.model import (
@@ -397,8 +399,56 @@ def test_nothing_is_fetched(monkeypatch: pytest.MonkeyPatch) -> None:
     assert extract(handbook_pdf(), MimeType.PDF, LIMITS).text
 
 
+def test_html_parser_without_memory_is_not_an_unreadable_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(code: int) -> None:
+        def parse(*args: Any, **kwargs: Any) -> None:
+            raise etree.XMLSyntaxError("unknown error", code, 0, 0)
+
+        monkeypatch.setattr(html.lxml_html, "document_fromstring", parse)
+
+    fail(etree.ErrorTypes.ERR_NO_MEMORY)
+    with pytest.raises(MemoryError):
+        extract(b"<p>x</p>", MimeType.HTML, LIMITS)
+    fail(etree.ErrorTypes.ERR_INTERNAL_ERROR)
+    assert failure(b"<p>x</p>", MimeType.HTML) == "invalid"
+    monkeypatch.undo()
+    assert failure(b"<!-- nothing else -->", MimeType.HTML) == "invalid"
+
+
+def test_child_reports_missing_memory_without_needing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_memory(*args: Any, **kwargs: Any) -> None:
+        raise MemoryError
+
+    header = json.dumps({"mime": MimeType.HTML.value, "limits": LIMITS.model_dump(mode="json")})
+    output = io.BytesIO()
+    stdout = io.TextIOWrapper(output)  # kept: it closes the output when it goes
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(header.encode() + b"\n<p>x")))
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(child, "_restrict", lambda limits: None)  # would restrict this process
+    monkeypatch.setattr(child, "extract", no_memory)
+    monkeypatch.setattr(child.json, "dumps", no_memory)
+    assert child.main() == 0
+    assert json.loads(output.getvalue()) == {
+        "kind": "too_large",
+        "message": "The document needs too much memory.",
+    }
+
+
 @pytest.mark.skipif(os.name == "nt", reason="kernel limits exist on POSIX only")
 async def test_memory_limit_ends_an_extraction() -> None:
-    extractor = SubprocessDocumentExtractor(ExtractionLimits(max_memory_bytes=128 * 1024 * 1024))
-    with pytest.raises(DocumentExtractionError):
-        await extractor.extract("big.html", b"<p>" + b"<b>x" * 2_000_000)
+    # Siblings instead of nesting: the parser stops at 256 levels, but builds all of these.
+    # They need about 200 MB.
+    data = b"<p>first</p>" + b"<b></b>" * 1_000_000 + b"<p>last</p>"
+    small = SubprocessDocumentExtractor(ExtractionLimits(max_memory_bytes=128 * 1024 * 1024))
+    with pytest.raises(DocumentTooLargeError, match="needs too much memory") as caught:
+        await small.extract("big.html", data)
+    assert caught.value.kind == "too_large"
+    # Only the memory was the reason: the limit admits other files, and the production limit
+    # admits this one.
+    assert (await small.extract("small.html", HANDBOOK_HTML)).title == "Acme FAQ"
+    document = await SubprocessDocumentExtractor(LIMITS).extract("big.html", data)
+    assert document.text == "first\n\nlast"

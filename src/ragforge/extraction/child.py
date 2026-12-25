@@ -12,6 +12,11 @@ from ragforge.domain.enums import MimeType
 from ragforge.extraction.formats import extract
 from ragforge.extraction.model import ExtractionFailure, ExtractionLimits
 
+# Prepared in advance: after a MemoryError there may be no memory left to build it.
+_OUT_OF_MEMORY = json.dumps(
+    {"kind": "too_large", "message": "The document needs too much memory."}
+).encode()
+
 
 def _restrict(limits: ExtractionLimits) -> None:
     """Kernel limits on memory, CPU time and file output (POSIX only)."""
@@ -41,9 +46,7 @@ def main() -> int:
     except ExtractionFailure as exc:
         payload = json.dumps({"kind": exc.kind, "message": exc.message}).encode()
     except MemoryError:
-        payload = json.dumps(
-            {"kind": "too_large", "message": "The document needs too much memory."}
-        ).encode()
+        payload = _OUT_OF_MEMORY
     except RecursionError:
         payload = json.dumps(
             {"kind": "invalid", "message": "The document is nested too deeply."}

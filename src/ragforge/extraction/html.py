@@ -199,6 +199,8 @@ def extract_html(data: bytes, limits: ExtractionLimits) -> ExtractedDocument:
     try:
         root = lxml_html.document_fromstring(text, parser=parser)
     except (etree.ParserError, etree.XMLSyntaxError, ValueError) as exc:
+        if getattr(exc, "code", None) == etree.ErrorTypes.ERR_NO_MEMORY:
+            raise MemoryError from exc  # libxml2 reports it like a syntax error
         raise ExtractionFailure("invalid", "The file is not a readable HTML document.") from exc
     title = root.findtext(".//title")
     body = root.find("body")
