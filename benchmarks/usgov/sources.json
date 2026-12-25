@@ -1,0 +1,66 @@
+[
+ {
+  "path": "irs/pub-501-2024.pdf",
+  "file": "p501--2024.pdf",
+  "url": "https://www.irs.gov/pub/irs-prior/p501--2024.pdf",
+  "sha256": "e94ffe4312d220792b11a7dfe092f9daf782b797a6591f90b521b2a9aa9eb352",
+  "title": "IRS Publication 501 (2024): Dependents, Standard Deduction, and Filing Information",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ },
+ {
+  "path": "irs/pub-501-2025.pdf",
+  "file": "p501--2025.pdf",
+  "url": "https://www.irs.gov/pub/irs-prior/p501--2025.pdf",
+  "sha256": "288b62a4917f3bc3df0bade7a22c23a8ae648ba9eb5086df5b8b50e881148ff6",
+  "title": "IRS Publication 501 (2025): Dependents, Standard Deduction, and Filing Information",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ },
+ {
+  "path": "irs/pub-587-2025.pdf",
+  "file": "p587--2025.pdf",
+  "url": "https://www.irs.gov/pub/irs-prior/p587--2025.pdf",
+  "sha256": "7f68de213b25a0f826b6112191fcf89e29c121865ef59c4945f8699de0a6d2af",
+  "title": "IRS Publication 587 (2025): Business Use of Your Home",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ },
+ {
+  "path": "nist/csf-2.0.pdf",
+  "file": "NIST.CSWP.29.pdf",
+  "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf",
+  "sha256": "3c31f46fee98cac0c4323453e5109291a213b4de7fef8c058af9bf67f717433c",
+  "title": "The NIST Cybersecurity Framework (CSF) 2.0",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ },
+ {
+  "path": "nist/ai-rmf-1.0.pdf",
+  "file": "NIST.AI.100-1.pdf",
+  "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf",
+  "sha256": "7576edb531d9848825814ee88e28b1795d3a84b435b4b797d3670eafdc4a89f1",
+  "title": "NIST Artificial Intelligence Risk Management Framework (AI RMF 1.0)",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ },
+ {
+  "path": "nist/sp-800-63b-rev3.pdf",
+  "file": "NIST.SP.800-63b.pdf",
+  "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63b.pdf",
+  "sha256": "ccfce7510a1267933f912d023306c6e7d485f21be63d271108b61aad6139127e",
+  "title": "NIST SP 800-63B Revision 3 (2017): Authentication and Lifecycle Management",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ },
+ {
+  "path": "nist/sp-800-63b-rev4.pdf",
+  "file": "NIST.SP.800-63B-4.pdf",
+  "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63B-4.pdf",
+  "sha256": "d9ab89576b5ae2cfb3ba37781110788dea27a85a5079496dbfc1a79834670afd",
+  "title": "NIST SP 800-63B Revision 4 (2025): Authentication and Authenticator Management",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ },
+ {
+  "path": "nist/cui-ssp-template.docx",
+  "file": "cui-ssp-template-final.docx",
+  "url": "https://csrc.nist.gov/files/pubs/sp/800/171/r2/upd1/final/docs/cui-ssp-template-final.docx",
+  "sha256": "341a8cad3fc26efa567ac304097e0cabd8191925ce743169bb2e9bd1b41341a4",
+  "title": "NIST CUI System Security Plan Template",
+  "license": "US Government work, public domain in the United States (17 U.S.C. 105)"
+ }
+]

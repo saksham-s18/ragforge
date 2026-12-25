@@ -25,3 +25,10 @@ class BaseScoreFusion(ABC):
         Returns:
             Ranked list of fused RetrievedChunk models ordered by descending fusion score.
         """
+
+    def weighted(self, dense_factor: float, lexical_factor: float) -> "BaseScoreFusion":
+        """The same fusion with its channel weights multiplied by factors.
+
+        A fusion without channel weights returns itself.
+        """
+        return self

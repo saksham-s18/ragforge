@@ -29,6 +29,7 @@ from ragforge.core.config import (
     is_production_like,
     static_api_keys_enabled,
 )
+from ragforge.core.context import current_context
 from ragforge.core.metrics import PipelineMetrics
 from ragforge.domain.enums import ApiScope
 from ragforge.domain.exceptions import (
@@ -138,6 +139,18 @@ def _authenticate_static(
     )
 
 
+def _identified(
+    principal: AuthenticatedPrincipal | None, scope: ApiScope
+) -> AuthenticatedPrincipal | None:
+    """Name the caller for the access log and usage statistics; access never depends on it."""
+    context = current_context()
+    if principal is not None and context is not None:
+        context.tenant_id = principal.tenant_id
+        context.key_id = principal.key_id or principal.source
+        context.scope = scope.value
+    return principal
+
+
 async def authenticate_request(
     request: Request,
     settings: Settings,
@@ -152,7 +165,7 @@ async def authenticate_request(
     limiter = request_limiter(request)
     token = request.headers.get(API_KEY_HEADER)
     if limiter is None or not token:
-        return await _authenticate(request, settings, credentials, scope)
+        return _identified(await _authenticate(request, settings, credentials, scope), scope)
 
     address = _client_address(request)
     wait = limiter.auth_block_seconds(address, token)
@@ -171,6 +184,7 @@ async def authenticate_request(
         raise
     if principal is not None:
         limiter.record_auth_success(token)
+        _identified(principal, scope)  # before the limit, so that refusals are counted too
         limiter.check_tenant(principal.tenant_id, scope)
     return principal
 

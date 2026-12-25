@@ -2,6 +2,7 @@
 
 import hmac
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -39,6 +40,7 @@ from ragforge.ports.embeddings import BaseEmbeddingProvider
 from ragforge.services.api_credentials import ApiCredentialService
 from ragforge.services.distributed_ingestion import (
     DistributedIngestionService,
+    DistributedIngestReceipt,
     derive_collection_uuid,
     derive_tenant_uuid,
 )
@@ -145,7 +147,50 @@ def _resolve_request_settings(request: Request, settings: Settings) -> Settings:
     return effective_settings(request, settings)
 
 
-async def _require_tenant(
+@dataclass(frozen=True)
+class IngestTarget:
+    collection_id: UUID
+    collection_name: str
+    auto_provision: bool
+
+
+def resolve_ingest_target(
+    settings: Settings,
+    tenant_id: UUID,
+    *,
+    collection_id: UUID | None,
+    collection_name: str | None,
+    auto_provision: bool,
+) -> IngestTarget:
+    """Collection an ingestion writes to, and whether it may be created."""
+    name = (collection_name or settings.qdrant_collection).strip()
+    derived = derive_collection_uuid(tenant_id, name)
+    chosen = collection_id or derived
+    # Collection ids are globally unique, and derivable by anyone who knows a tenant id:
+    # creating one under a caller-chosen id would let a tenant occupy another tenant's id
+    # and block that tenant's ingestion for good.
+    return IngestTarget(chosen, name, auto_provision and chosen == derived)
+
+
+def ingest_response(
+    receipt: DistributedIngestReceipt, tenant_id: UUID, collection_id: UUID
+) -> IngestDocumentResponse:
+    return IngestDocumentResponse(
+        job_id=receipt.job_id,
+        document_id=receipt.document_id,
+        version_id=receipt.version_id,
+        tenant_id=tenant_id,
+        collection_id=collection_id,
+        collection_generation=receipt.collection_generation,
+        document_generation=receipt.document_generation,
+        event_id=receipt.event_id,
+        correlation_id=receipt.correlation_id,
+        status=receipt.status,
+        chunk_count=receipt.chunk_count,
+    )
+
+
+async def require_tenant(
     request: Request,
     settings: Settings,
     credentials: ApiCredentialService | None,
@@ -213,13 +258,14 @@ async def ingest_document(
     effective_tenant_slug = (
         payload.tenant_slug if slug_names_tenant else f"tenant-{tenant_id.hex[:12]}"
     )
-    collection_name = (payload.collection_name or app_settings.qdrant_collection).strip()
-    derived_collection_id = derive_collection_uuid(tenant_id, collection_name)
-    collection_id = payload.collection_id or derived_collection_id
-    # Collection ids are globally unique too, and derivable by anyone who knows a tenant
-    # id: creating one under a caller-chosen id would let a tenant occupy another
-    # tenant's id and block that tenant's ingestion for good.
-    auto_provision = payload.auto_provision and collection_id == derived_collection_id
+    target = resolve_ingest_target(
+        app_settings,
+        tenant_id,
+        collection_id=payload.collection_id,
+        collection_name=payload.collection_name,
+        auto_provision=payload.auto_provision,
+    )
+    collection_id = target.collection_id
     if quotas is not None:
         await quotas.check_ingest(tenant_id, collection_id, payload.source_path)
     vector_dimension = resolve_vector_dimension(app_settings, embedding_provider)
@@ -233,28 +279,16 @@ async def ingest_document(
         mime_type=payload.mime_type,
         metadata=payload.metadata,
         force=payload.force,
-        auto_provision=auto_provision,
+        auto_provision=target.auto_provision,
         tenant_slug=effective_tenant_slug,
-        collection_name=collection_name,
+        collection_name=target.collection_name,
         embedding_provider_name=app_settings.embedding_provider,
         embedding_model=app_settings.embedding_model,
         vector_dimension=vector_dimension,
     )
     if quotas is not None and receipt.event_id is not None:
         quotas.record_accepted(tenant_id)
-    return IngestDocumentResponse(
-        job_id=receipt.job_id,
-        document_id=receipt.document_id,
-        version_id=receipt.version_id,
-        tenant_id=tenant_id,
-        collection_id=collection_id,
-        collection_generation=receipt.collection_generation,
-        document_generation=receipt.document_generation,
-        event_id=receipt.event_id,
-        correlation_id=receipt.correlation_id,
-        status=receipt.status,
-        chunk_count=receipt.chunk_count,
-    )
+    return ingest_response(receipt, tenant_id, collection_id)
 
 
 @router.delete(
@@ -278,25 +312,13 @@ async def delete_ingested_document(
     ] = None,
 ) -> IngestDocumentResponse:
     """Soft-delete document in PostgreSQL and enqueue Qdrant deletion via outbox."""
-    tenant = await _require_tenant(request, settings, credentials, ApiScope.DELETE, tenant_id)
+    tenant = await require_tenant(request, settings, credentials, ApiScope.DELETE, tenant_id)
     receipt = await ingestion_service.delete_document(
         tenant_id=tenant,
         collection_id=collection_id,
         document_id=document_id,
     )
-    return IngestDocumentResponse(
-        job_id=receipt.job_id,
-        document_id=receipt.document_id,
-        version_id=receipt.version_id,
-        tenant_id=tenant,
-        collection_id=collection_id,
-        collection_generation=receipt.collection_generation,
-        document_generation=receipt.document_generation,
-        event_id=receipt.event_id,
-        correlation_id=receipt.correlation_id,
-        status=receipt.status,
-        chunk_count=receipt.chunk_count,
-    )
+    return ingest_response(receipt, tenant, collection_id)
 
 
 @router.get(
@@ -318,7 +340,7 @@ async def get_job_status(
     ] = None,
 ) -> IndexingJobStatusResponse:
     """Fetch persistent indexing job status for a tenant."""
-    tenant = await _require_tenant(request, settings, credentials, ApiScope.JOBS_READ, tenant_id)
+    tenant = await require_tenant(request, settings, credentials, ApiScope.JOBS_READ, tenant_id)
     job = await ingestion_service.get_job_status(tenant_id=tenant, job_id=job_id)
     if job is None:
         raise HTTPException(
@@ -363,7 +385,7 @@ async def replay_outbox_dead_letter(
     ] = None,
 ) -> OutboxReplayResponse:
     """Reset a dead-lettered outbox event for republication."""
-    tenant = await _require_tenant(request, settings, credentials, ApiScope.JOBS_REPLAY, tenant_id)
+    tenant = await require_tenant(request, settings, credentials, ApiScope.JOBS_REPLAY, tenant_id)
     replayed = await ingestion_service.replay_dead_letter(tenant_id=tenant, event_id=event_id)
     if not replayed:
         raise HTTPException(

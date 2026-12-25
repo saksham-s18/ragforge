@@ -22,6 +22,37 @@ class EmptyDocumentError(IngestionError):
     """Raised when an ingested document contains no readable content."""
 
 
+class DocumentExtractionError(IngestionError):
+    """A file could not be turned into text.
+
+    ``kind`` is a fixed code for clients and metrics: ``unsupported``, ``invalid``,
+    ``encrypted``, ``empty``, ``crashed``, ``ocr_unavailable``, ``too_large``, ``timeout`` or
+    ``busy``. The message never quotes the document and may be shown to its owner.
+    """
+
+    def __init__(self, message: str, kind: str = "invalid") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+class DocumentTooLargeError(DocumentExtractionError):
+    """A file exceeds a size, page, text or memory limit."""
+
+
+class ExtractionTimeoutError(DocumentExtractionError):
+    """Parsing a file took longer than allowed."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, kind="timeout")
+
+
+class ExtractionBusyError(DocumentExtractionError):
+    """Too many files are being parsed already; the request can be repeated."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, kind="busy")
+
+
 class ChunkingError(RAGForgeError):
     """Raised when chunking fails or invalid chunker parameters are supplied."""
 

@@ -1,0 +1,903 @@
+{
+ "name": "usgov",
+ "version": "1.0",
+ "split": "test",
+ "description": "Held-out questions on eight public documents of the IRS and NIST, two of them in two versions.",
+ "corpus": "corpus.jsonl",
+ "cases": [
+  {
+   "id": "test-exact-1",
+   "question": "Over how many years is the business part of a home depreciated under MACRS?",
+   "category": "exact",
+   "difficulty": "easy",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "depreciated using the straight line method over 39 years",
+       "pages": [
+        8
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "39 years, using the straight line method."
+  },
+  {
+   "id": "test-exact-2",
+   "question": "What is the outcome RC.RP-03 in the Cybersecurity Framework?",
+   "category": "exact",
+   "difficulty": "easy",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "RC.RP-03: The integrity of backups and other restoration assets is verified before using them for restoration",
+       "pages": [
+        28
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "The integrity of backups and other restoration assets is verified before using them for restoration."
+  },
+  {
+   "id": "test-exact-3",
+   "question": "What is MEASURE 2.11 about?",
+   "category": "exact",
+   "difficulty": "easy",
+   "relevance": {
+    "nist/ai-rmf-1.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "MEASURE 2.11: Fairness and bias – as identified in the MAP function – are evaluated and results are documented",
+       "pages": [
+        35
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Fairness and bias, as identified in the MAP function, are evaluated and results are documented."
+  },
+  {
+   "id": "test-exact-4",
+   "question": "Which form do self-employed people filing Schedule C use to figure the actual-expense deduction for business use of a home?",
+   "category": "exact",
+   "difficulty": "easy",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "you will use Form 8829 to figure your deduction",
+       "pages": [
+        6
+       ]
+      },
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "you will use either Form 8829 or the Simplified Method Worksheet",
+       "pages": [
+        2
+       ]
+      },
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "If you file Schedule C (Form 1040), figure your deduction limit and carryover on Form 8829",
+       "pages": [
+        9
+       ]
+      },
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "8829 Expenses for Business Use of Your Home",
+       "pages": [
+        2
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Form 8829."
+  },
+  {
+   "id": "test-table-1",
+   "question": "2024 filing threshold for a head of household who is 65 or older",
+   "category": "table",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 0
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "head of household 65 or older $23,850"
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$23,850."
+  },
+  {
+   "id": "test-table-2",
+   "question": "2025 standard deduction for a single filer who is both 70 years old and blind",
+   "category": "table",
+   "difficulty": "hard",
+   "relevance": {
+    "irs/pub-501-2025.pdf": 2,
+    "irs/pub-501-2024.pdf": 0
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Single 2 19,750"
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$19,750 (two boxes checked)."
+  },
+  {
+   "id": "test-table-3",
+   "question": "standard snack rate for daycare providers in Hawaii",
+   "category": "table",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "Guam, Hawaii, Puerto Rico, and the U.S. Virgin Islands $2.14 $4.09 $4.09 $1.22",
+       "pages": [
+        14
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$1.22 per snack."
+  },
+  {
+   "id": "test-table-4",
+   "question": "What is the CSF identifier of the category Adverse Event Analysis?",
+   "category": "table",
+   "difficulty": "easy",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Adverse Event Analysis DE.AE",
+       "pages": [
+        20,
+        26
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Adverse Event Analysis (DE.AE)",
+       "pages": [
+        20,
+        26
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "DE.AE."
+  },
+  {
+   "id": "test-table-5",
+   "question": "At which filing status does the file-a-return threshold drop to just $5?",
+   "category": "table",
+   "difficulty": "hard",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "married filing separately any age $5",
+       "pages": [
+        2
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "married filing separately any age $5",
+       "pages": [
+        2
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Married filing separately, at any age."
+  },
+  {
+   "id": "test-semantic-1",
+   "question": "I look after toddlers in my living room, but we live in it too. Does that rule out the deduction?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "you may be able to claim a deduction for that part of your home even if you use the same space for nonbusiness purposes",
+       "pages": [
+        12
+       ]
+      },
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "You use the part of your home in question as a daycare facility",
+       "pages": [
+        3
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "No. Daycare is an exception to the exclusive use rule, if you are in the trade or business of daycare and have, applied for or are exempt from a license."
+  },
+  {
+   "id": "test-semantic-2",
+   "question": "My mother is in a nursing home that I pay for. Do we have to live together for me to get head of household?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "you may be eligible to file as head of household even if your parent doesn't live with you",
+       "pages": [
+        9
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "you may be eligible to file as head of household even if your parent doesn't live with you",
+       "pages": [
+        9
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "your dependent parent doesn't have to live with you",
+       "pages": [
+        8
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "your dependent parent doesn't have to live with you",
+       "pages": [
+        8
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "No. A parent does not have to live with you, if you can claim them as a dependent and pay more than half the cost of keeping up their home."
+  },
+  {
+   "id": "test-semantic-3",
+   "question": "Is it realistic to aim for zero danger from machine learning products?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "nist/ai-rmf-1.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "Attempting to eliminate negative risk entirely can be counterproductive in practice because not all incidents and failures can be eliminated",
+       "pages": [
+        12
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "No. Attempting to eliminate negative risk entirely can be counterproductive because not all incidents and failures can be eliminated."
+  },
+  {
+   "id": "test-semantic-4",
+   "question": "Someone took over a customer's phone number. What should we check before texting a one-time code?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "nist/sp-800-63b-rev3.pdf": 2,
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "Verifiers SHOULD consider risk indicators such as device swap, SIM change, number porting, or other abnormal behavior before using the PSTN",
+       "pages": [
+        30
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "device swap, SIM change, number porting",
+       "pages": [
+        33
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Risk indicators such as device swap, SIM change, number porting or other abnormal behavior."
+  },
+  {
+   "id": "test-semantic-5",
+   "question": "What does the security plan template say about USB sticks nobody claims?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/cui-ssp-template.docx": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/cui-ssp-template.docx",
+       "text": "Prohibit the use of portable storage devices when such devices have no identifiable owner"
+      }
+     ]
+    }
+   ],
+   "expected_answer": "It prohibits the use of portable storage devices when such devices have no identifiable owner."
+  },
+  {
+   "id": "test-long-1",
+   "question": "Last year I calculated my home office deduction with the real costs, and because my income was low a part of it could not be used and was carried over. This year I would rather take the easy flat-rate way. What happens to the amount that was carried over, is it lost?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "you will continue to carry over the disallowed amount to the next year that you use actual expenses to figure your deduction",
+       "pages": [
+        10
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "It is not lost, but it cannot be deducted in a year in which the simplified method is used; it is carried over to the next year in which actual expenses are used."
+  },
+  {
+   "id": "test-long-2",
+   "question": "Our team tests the model itself, and another team is asked to confirm afterwards that everything was done correctly. My manager thinks one team could do both jobs to save time. Is there any recommendation about who should do verification and validation compared with testing and evaluation?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/ai-rmf-1.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "AI actors carrying out verification and validation tasks are distinct from those who perform test and evaluation actions"
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Ideally, AI actors carrying out verification and validation tasks are distinct from those who perform test and evaluation actions."
+  },
+  {
+   "id": "test-multi-fact-1",
+   "question": "What tests decide whether I can leave out the gain when selling my house, and how much gain can a single owner exclude?",
+   "category": "multi_fact",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "You owned the home for at least 2 years (ownership test)",
+       "pages": [
+        15
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "you may be able to exclude up to $250,000",
+       "pages": [
+        14
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "The ownership and use tests: owned for at least 2 years and lived in as main home for at least 2 years in the 5-year period; up to $250,000."
+  },
+  {
+   "id": "test-multi-fact-2",
+   "question": "How does the CSF name its four Tiers, and what are Tiers meant to describe?",
+   "category": "multi_fact",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Partial (Tier 1), Risk Informed (Tier 2), Repeatable (Tier 3), and Adaptive (Tier 4)",
+       "pages": [
+        12,
+        31
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Tiers characterize the rigor of an organization's cybersecurity risk governance and management practices",
+       "pages": [
+        12
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "A characterization of the rigor of an organization's cybersecurity risk governance and management practices",
+       "pages": [
+        31
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Partial, Risk Informed, Repeatable and Adaptive; they characterize the rigor of cybersecurity risk governance and management practices."
+  },
+  {
+   "id": "test-multi-document-1",
+   "question": "Compare the gross income limit for a qualifying relative in 2024 and 2025.",
+   "category": "multi_document",
+   "difficulty": "hard",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "If your gross income was $5,050 or more, you usually can't be claimed as a dependent",
+       "pages": [
+        4
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "gross income for the year must be less than $5,050",
+       "pages": [
+        12,
+        19
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "a person's gross income for the year must be less than $5,050",
+       "pages": [
+        19
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "If your gross income was $5,200 or more, you usually can't be claimed as a dependent",
+       "pages": [
+        4
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "gross income for the year must be less than $5,200",
+       "pages": [
+        12,
+        19
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "a person's gross income for the year must be less than $5,200",
+       "pages": [
+        19
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "It rose from $5,050 in 2024 to $5,200 in 2025."
+  },
+  {
+   "id": "test-multi-document-2",
+   "question": "Which of the NIST documents have a function called GOVERN, and what is it for in each?",
+   "category": "multi_document",
+   "difficulty": "hard",
+   "relevance": {
+    "nist/ai-rmf-1.0.pdf": 2,
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "GOVERN (GV) — The organization's cybersecurity risk management strategy, expectations, and policy are established, communicated, and monitored",
+       "pages": [
+        8,
+        21
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "GOVERN (GV): The organization's cybersecurity risk management strategy, expectations, and policy are established, communicated, and monitored",
+       "pages": [
+        8,
+        21
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "cultivates and implements a culture of risk management",
+       "pages": [
+        26
+       ]
+      },
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "While GOVERN applies to all stages",
+       "pages": [
+        8
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "The CSF 2.0 (strategy, expectations and policy for cybersecurity risk are established, communicated and monitored) and the AI RMF (cultivating a culture of AI risk management)."
+  },
+  {
+   "id": "test-conflict-1",
+   "question": "After how many minutes of inactivity must a session at AAL2 be reauthenticated?",
+   "category": "conflict",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/sp-800-63b-rev3.pdf": 2,
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "following any period of inactivity lasting 30 minutes or longer",
+       "pages": [
+        19
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "12 hours or 30 minutes inactivity",
+       "pages": [
+        22
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "30 minutes inactivity",
+       "pages": [
+        22
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "The inactivity timeout SHOULD be no more than 1 hour",
+       "pages": [
+        18
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "24 hours overall 1 hour inactivity",
+       "pages": [
+        22
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Revision 3 (superseded): 30 minutes. Revision 4 (current): should be no more than 1 hour.",
+   "metadata": {
+    "expected_status": "conflicting"
+   }
+  },
+  {
+   "id": "test-conflict-2",
+   "question": "How long can an AAL2 session last in total?",
+   "category": "conflict",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/sp-800-63b-rev3.pdf": 2,
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "At AAL2, authentication of the subscriber SHALL be repeated at least once per 12 hours",
+       "pages": [
+        19
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "12 hours or 30 minutes inactivity",
+       "pages": [
+        22
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "which SHOULD be no more than 24 hours at AAL2",
+       "pages": [
+        18
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "24 hours overall 1 hour inactivity",
+       "pages": [
+        22
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Revision 3 (superseded): 12 hours. Revision 4 (current): should be no more than 24 hours.",
+   "metadata": {
+    "expected_status": "conflicting"
+   }
+  },
+  {
+   "id": "test-conflict-3",
+   "question": "From which income on does a married couple under 65 have to file jointly?",
+   "category": "conflict",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "married filing jointly*** under 65 (both spouses) $29,200",
+       "pages": [
+        2
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "married filing jointly*** under 65 (both spouses) $31,500",
+       "pages": [
+        2
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$29,200 for 2024 and $31,500 for 2025.",
+   "metadata": {
+    "expected_status": "conflicting"
+   }
+  },
+  {
+   "id": "test-ambiguous-1",
+   "question": "kidnapped child rules",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "presumed by law enforcement authorities to have been kidnapped by someone who isn't a member of your family",
+       "pages": [
+        9,
+        11,
+        13,
+        18
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "presumed by law enforcement authorities to have been kidnapped by someone who isn't a member of your family",
+       "pages": [
+        9,
+        11,
+        13,
+        18
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "A kidnapped child can still count (head of household, qualifying child) if presumed kidnapped by a non-family member and the child lived with you more than half of the part of the year before the kidnapping."
+  },
+  {
+   "id": "test-ambiguous-2",
+   "question": "what counts as a home",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "The term “home” includes a house, apartment, condominium, mobile home, boat, or similar property",
+       "pages": [
+        1
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "A house, apartment, condominium, mobile home, boat or similar property that provides basic living accommodations, including structures on the property."
+  },
+  {
+   "id": "test-unanswerable-1",
+   "question": "What is the 2023 gross income limit for a qualifying relative?",
+   "category": "unanswerable",
+   "difficulty": "hard",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "test-unanswerable-2",
+   "question": "How many employees must a company have before the CSF becomes mandatory?",
+   "category": "unanswerable",
+   "difficulty": "hard",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "test-unanswerable-3",
+   "question": "What is the maximum contribution to a Roth IRA?",
+   "category": "unanswerable",
+   "difficulty": "medium",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "test-unanswerable-4",
+   "question": "Which vendor sells the cheapest FIDO2 security key?",
+   "category": "unanswerable",
+   "difficulty": "medium",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "test-unanswerable-5",
+   "question": "What does CSF subcategory PR.DS-25 require?",
+   "category": "unanswerable",
+   "difficulty": "hard",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "test-unanswerable-6",
+   "question": "What is the capital of Mongolia?",
+   "category": "unanswerable",
+   "difficulty": "easy",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  }
+ ]
+}

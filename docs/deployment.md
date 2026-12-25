@@ -60,7 +60,8 @@ With one broker, everything works, but a broker loss needs the
 
 1. **Roles.** Create the database, then run `deploy/postgres/roles.sql` as administrator
    (the header shows the command). It creates `ragforge_migrator` (owns the schema) and
-   `ragforge_app` (reads and writes rows, cannot delete or alter anything).
+   `ragforge_app` (reads and writes rows; cannot alter anything or delete rows, except old
+   usage statistics).
 2. **Secrets.** One file per secret in a directory that only the deployment user and user
    id 10001 can read: `database_url`, `migrator_database_url`, `qdrant_api_key`,
    `kafka_password`, `llm_api_key`, `metrics_token`.
@@ -135,6 +136,13 @@ one is completed by running it again.
 | `0005`, `0006` (M1.6) | integrity guards | short locks on small tables | drops the guards only |
 | `0007` (M1.8) | online migration backfill | short locks on small tables | safe; an open embedding migration must be retried afterwards |
 | `0008` (M1.9) | indexes only | built `CONCURRENTLY`: ingestion continues, duration grows with the outbox | drops indexes only |
+| `0009` (M2.5) | usage statistics, scope `usage:read` | a new table; short lock on the API credentials | drops the statistics; keys with only `usage:read` are revoked |
+
+The release before M2.5 cannot read a key that has the scope `usage:read`: after a rollback, such
+keys fail. Give the scope to separate keys, not to those that query or ingest.
+
+Files (`/ingest/files`) need more memory than text: see [limits](documents.md#limits) before you
+announce uploads. The image does not contain OCR.
 
 Before an update from M1.8 or older, set the new required settings (`config check` lists
 them): TLS modes, Qdrant key, metrics token, and `RAGFORGE_RATE_LIMIT_*` or quotas if the

@@ -1,16 +1,28 @@
 import logging
+import time
+from collections.abc import Sequence
 from typing import Any
 
 from ragforge.core.metrics import PipelineMetrics
-from ragforge.domain.enums import SearchStrategy
+from ragforge.domain.enums import AnswerStatus, ClaimStatus, SearchStrategy
 from ragforge.domain.models import (
     GenerationRequest,
+    LLMUsage,
     RAGResponse,
+    RetrievedChunk,
     SourceReference,
     TenantContext,
 )
 from ragforge.ports.reranker import BaseReranker
 from ragforge.services.context import ContextSelection, ContextSelector
+from ragforge.services.grounding import (
+    REFUSAL,
+    BaseClaimVerifier,
+    LexicalClaimVerifier,
+    build_citations,
+    parse_answer,
+    split_claims,
+)
 from ragforge.services.llm_router import LLMRouter
 from ragforge.services.prompt import PromptBuilder
 from ragforge.services.retrieval import RetrievalService
@@ -37,6 +49,8 @@ class RAGGenerationService:
         hybrid_candidate_k: int = 20,
         rerank_timeout_seconds: float | None = None,
         metrics: PipelineMetrics | None = None,
+        claim_verifier: BaseClaimVerifier | None = None,
+        withhold_unsupported: bool = False,
     ) -> None:
         """Initialize the RAG generation service.
 
@@ -54,8 +68,13 @@ class RAGGenerationService:
             hybrid_candidate_k: Candidate pool size retrieved from hybrid channels.
             rerank_timeout_seconds: Longest wait for the reranker before the retrieval order
                 is used instead (default: unlimited).
-            metrics: Recorder of reranking latency and failures.
+            metrics: Recorder of the latency and outcome of retrieval, reranking and answers.
+            claim_verifier: Checks each sentence of a grounded answer against its documents
+                (default: by comparing words; needs a grounded prompt).
+            withhold_unsupported: Answer with a refusal when no claim has any support.
         """
+        self._claim_verifier = claim_verifier or LexicalClaimVerifier()
+        self._withhold_unsupported = withhold_unsupported
         self._context_selector = ContextSelector(
             retrieval_service,
             reranker if reranking_enabled is not False else None,
@@ -65,6 +84,7 @@ class RAGGenerationService:
             metrics=metrics,
         )
         self._llm_router = llm_router
+        self._metrics = metrics
         self._prompt_builder = prompt_builder or PromptBuilder()
         self._default_top_k = default_top_k
         self._default_temperature = default_temperature
@@ -110,6 +130,7 @@ class RAGGenerationService:
         cleaned_question = question.strip()
         if not cleaned_question:
             raise ValueError("Question cannot be empty or whitespace.")
+        started = time.perf_counter()
 
         # 1. Retrieve candidates, rerank them if configured, keep the best
         selection = await self._context_selector.select(
@@ -121,7 +142,7 @@ class RAGGenerationService:
             search_strategy=search_strategy,
             tenant=tenant,
         )
-        return await self.answer_from_context(
+        response = await self.answer_from_context(
             cleaned_question,
             selection,
             top_k=top_k,
@@ -129,6 +150,15 @@ class RAGGenerationService:
             max_tokens=max_tokens,
             model=model,
         )
+        if self._metrics is not None:
+            self._metrics.observe_operation(
+                "answer",
+                time.perf_counter() - started,
+                # Prompt version 1 gives no status.
+                outcome=response.status.value if response.status is not None else "ok",
+                items=len(response.sources),
+            )
+        return response
 
     async def answer_from_context(
         self,
@@ -185,6 +215,19 @@ class RAGGenerationService:
                 )
             )
 
+        grounded = self._prompt_builder.grounded
+        if grounded and not final_chunks:
+            # Nothing was found: a model has nothing to add to that, and might invent it.
+            return RAGResponse(
+                question=cleaned_question,
+                answer=REFUSAL,
+                provider="none",
+                model="none",
+                status=AnswerStatus.INSUFFICIENT,
+                usage=LLMUsage(),
+                metadata=self._metadata(selection, top_k) | {"abstained": "no_context"},
+            )
+
         # 3. Assemble grounded prompt and deterministic context
         system_prompt = self._prompt_builder.build_system_prompt()
         user_prompt = self._prompt_builder.build_user_prompt(
@@ -209,23 +252,53 @@ class RAGGenerationService:
         llm_response = await self._llm_router.generate(gen_request)
 
         # 6. Return comprehensive RAGResponse
-        response_metadata: dict[str, Any] = {
-            "retrieved_count": len(retrieved_items),
-            "context_count": len(final_chunks),
-            "top_k": top_k if top_k is not None else self._default_top_k,
-            "reranked": selection.reranked,
-        }
-        if self._context_selector.reranking:
-            response_metadata["candidate_count"] = len(retrieved_items)
-        if selection.rerank_failure is not None:
-            response_metadata["rerank_failure"] = selection.rerank_failure
-
-        return RAGResponse(
+        response = RAGResponse(
             question=cleaned_question,
             answer=llm_response.text,
             sources=sources,
             provider=llm_response.provider,
             model=llm_response.model,
             usage=llm_response.usage,
-            metadata=response_metadata,
+            metadata=self._metadata(selection, top_k),
         )
+        return await self._ground(response, final_chunks) if grounded else response
+
+    def _metadata(self, selection: ContextSelection, top_k: int | None) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "retrieved_count": len(selection.candidates),
+            "context_count": len(selection.chunks),
+            "top_k": top_k if top_k is not None else self._default_top_k,
+            "reranked": selection.reranked,
+            "prompt_version": self._prompt_builder.version,
+        }
+        if self._context_selector.reranking:
+            metadata["candidate_count"] = len(selection.candidates)
+        if selection.rerank_failure is not None:
+            metadata["rerank_failure"] = selection.rerank_failure
+        return metadata
+
+    async def _ground(self, response: RAGResponse, chunks: Sequence[RetrievedChunk]) -> RAGResponse:
+        """Read status and citations of a reply and check its claims."""
+        parsed = parse_answer(response.answer, len(chunks))
+        response.answer, response.status = parsed.text, parsed.status
+        if parsed.invalid:
+            logger.warning("Removed %d citation(s) of unknown documents", len(parsed.invalid))
+            response.metadata["invalid_citations"] = len(parsed.invalid)
+        if parsed.status == AnswerStatus.INSUFFICIENT:
+            response.metadata["abstained"] = "insufficient_evidence"
+            return response
+        response.citations = build_citations(parsed.cited, chunks)
+        response.claims = await self._claim_verifier.verify(split_claims(parsed.text), chunks)
+        if (
+            self._withhold_unsupported
+            and response.claims
+            and all(
+                claim.status in (ClaimStatus.UNSUPPORTED, ClaimStatus.CONTRADICTORY)
+                for claim in response.claims
+            )
+        ):
+            logger.warning("Withheld an answer without any supported claim")
+            response.answer, response.status = REFUSAL, AnswerStatus.INSUFFICIENT
+            response.citations, response.claims = [], []
+            response.metadata["abstained"] = "unsupported_answer"
+        return response

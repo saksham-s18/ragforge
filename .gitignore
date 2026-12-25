@@ -81,3 +81,6 @@ deploy/rehearsal/.work/
 deploy/production.env
 deploy/secrets/
 deploy/.deployed-image
+
+# Corpus made from downloaded files (docs/evaluation.md)
+benchmarks/usgov/corpus.jsonl

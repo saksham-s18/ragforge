@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ragforge.core.pricing import LLMPrice
 from ragforge.domain.enums import SearchStrategy
 from ragforge.domain.exceptions import ConfigurationError, VectorDimensionMismatchError
 from ragforge.ports.embeddings import BaseEmbeddingProvider
@@ -166,6 +167,37 @@ class Settings(BaseSettings):
         default="gpt-6-luna",
         description="Fallback LLM model identifier",
     )
+    llm_prices: dict[str, LLMPrice] = Field(
+        default_factory=lambda: {
+            "groq/openai/gpt-oss-120b": LLMPrice(input=0.33, output=0.71),
+            "groq/openai/gpt-oss-20b": LLMPrice(input=0.17, output=0.36),
+            "openai/gpt-6-luna": LLMPrice(input=0.10, output=0.50),
+        },
+        description=(
+            'US dollars per million tokens as JSON, {"provider/model": {"input": 0.1, '
+            '"output": 0.5}}, for cost estimates. The defaults are the providers\' list prices '
+            "of 2026-12-25; calls to a model without a price are counted separately"
+        ),
+    )
+    usage_tracking_enabled: bool = Field(
+        default=True,
+        description=(
+            "Count requests, tokens and estimated cost per tenant and API key in PostgreSQL "
+            "(hourly sums, no questions or contents). Without a database only the metrics exist"
+        ),
+    )
+    usage_flush_seconds: float = Field(
+        default=15.0,
+        ge=1.0,
+        le=600.0,
+        description="How often a process adds its counts to PostgreSQL; a crash loses this much",
+    )
+    usage_hourly_retention_days: int = Field(
+        default=30, ge=1, le=366, description="Days with hourly statistics; older ones are daily"
+    )
+    usage_daily_retention_days: int = Field(
+        default=400, ge=1, le=3660, description="Days after which usage statistics are deleted"
+    )
     llm_temperature: float = Field(
         default=0.0,
         ge=0.0,
@@ -178,6 +210,29 @@ class Settings(BaseSettings):
         description=(
             "Default maximum token count for generated completions. Reasoning models spend "
             "part of it before the answer"
+        ),
+    )
+    rag_prompt_version: Literal["1", "2"] = Field(
+        default="1",
+        description=(
+            "Prompt for answers: 2 asks for inline citations and a status (answered, partial, "
+            "conflicting, insufficient) and returns citations and checked claims; 1 is the "
+            "plain prompt of earlier releases"
+        ),
+    )
+    claim_verification: Literal["lexical", "llm"] = Field(
+        default="lexical",
+        description=(
+            "How the claims of an answer are checked (prompt version 2): lexical compares words, "
+            "numbers and negation at no cost; llm asks the configured model, which understands "
+            "paraphrases and costs a second call per answer"
+        ),
+    )
+    withhold_unsupported_answers: bool = Field(
+        default=False,
+        description=(
+            "Refuse instead of returning an answer of which no claim has any support in the "
+            "documents (prompt version 2)"
         ),
     )
     llm_timeout: float = Field(
@@ -329,6 +384,55 @@ class Settings(BaseSettings):
         default=4_000,
         ge=1,
         description="Longest question accepted by POST /query, in characters",
+    )
+    # Files: PDF, DOCX, HTML, Markdown and text (M2.4). Each is parsed in a process of its own.
+    extraction_max_file_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=1024,
+        description="Largest file that is extracted; uploads are also bound by "
+        "max_request_body_bytes",
+    )
+    extraction_max_pages: int = Field(
+        default=500, ge=1, description="Most pages a PDF may have to be extracted"
+    )
+    extraction_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0.0,
+        description="Longest extraction of one file (a dense PDF takes about 0.5 s per page); "
+        "then the process is ended and the file refused",
+    )
+    extraction_max_memory_mb: int = Field(
+        default=1024,
+        ge=128,
+        description="Memory one extraction process may allocate (enforced on Linux)",
+    )
+    extraction_max_concurrent: int = Field(
+        default=2, ge=1, description="Files one API process extracts at the same time"
+    )
+    extraction_max_waiting: int = Field(
+        default=8,
+        ge=0,
+        description="Files that may wait for extraction; further uploads get 503",
+    )
+    ocr_enabled: bool = Field(
+        default=False,
+        description="Recognize text on scanned PDF pages (needs the 'ocr' extra; takes "
+        "seconds per page)",
+    )
+    ocr_max_pages: int = Field(
+        default=20, ge=1, description="Most pages recognized per document; others stay without text"
+    )
+    structure_chunk_chars: int = Field(
+        default=1_200,
+        ge=200,
+        le=8_000,
+        description="Largest chunk of an extracted file, in characters without the title and "
+        "headings put in front. Changing it indexes files again when they are next ingested",
+    )
+    structure_chunk_overlap: int = Field(
+        default=150,
+        ge=0,
+        description="Characters repeated where a long paragraph is divided",
     )
     rate_limit_query_per_minute: int = Field(
         default=300, ge=0, description="Queries per tenant per minute, per API process"
@@ -653,6 +757,14 @@ class Settings(BaseSettings):
                 f"Unsupported fusion strategy '{v}'. Supported: 'rrf', 'relative_score'."
             )
         return strategy
+
+    @model_validator(mode="after")
+    def validate_structure_chunks(self) -> "Settings":
+        if self.structure_chunk_overlap > self.structure_chunk_chars // 2:
+            raise ValueError(
+                "structure_chunk_overlap must be at most half of structure_chunk_chars."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_search_strategy_configuration(self) -> "Settings":

@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from qdrant_client import AsyncQdrantClient
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from ragforge.adapters.chunkers import StructureChunker
 from ragforge.adapters.embedding_space_registry import QdrantEmbeddingSpaceRegistry
 from ragforge.adapters.embeddings import (
     DeterministicEmbeddingProvider,
@@ -22,10 +23,13 @@ from ragforge.adapters.embeddings.factory import (
 from ragforge.adapters.fusion import build_fusion
 from ragforge.adapters.lexical import BM25LexicalIndex
 from ragforge.adapters.llm import GroqLLMProvider, OpenAILLMProvider
+from ragforge.adapters.loaders import ExtractedFileLoader
 from ragforge.adapters.postgres import (
+    PostgresDocumentCatalog,
     PostgresOperations,
     PostgresTenantChunkAuthority,
     PostgresUnitOfWork,
+    PostgresUsageStore,
     create_postgres_engine,
     create_session_factory,
 )
@@ -39,32 +43,40 @@ from ragforge.core.config import (
     unwrap_secret,
 )
 from ragforge.core.metrics import PipelineMetrics
+from ragforge.core.pricing import LLMPrices
 from ragforge.domain.exceptions import (
     ConfigurationError,
     LLMConfigurationError,
     PersistenceError,
 )
 from ragforge.domain.models import is_valid_qdrant_collection_name
+from ragforge.extraction.runner import build_extractor
+from ragforge.ports.catalog import BaseDocumentCatalog
 from ragforge.ports.embedding_spaces import BaseEmbeddingSpaceRegistry
 from ragforge.ports.embeddings import BaseEmbeddingProvider
+from ragforge.ports.extraction import BaseDocumentExtractor
 from ragforge.ports.fusion import BaseScoreFusion
 from ragforge.ports.lexical import BaseLexicalIndex
 from ragforge.ports.llm import BaseLLMProvider
 from ragforge.ports.reranker import BaseReranker
 from ragforge.ports.retrieval_authority import BaseTenantChunkAuthority
 from ragforge.ports.state import BaseIndexStateStore
+from ragforge.ports.usage import BaseUsageStore
 from ragforge.ports.vector_store import BaseVectorStore
 from ragforge.services.api_credentials import ApiCredentialService
+from ragforge.services.claim_verifier import LLMClaimVerifier
 from ragforge.services.distributed_ingestion import (
     DistributedIngestionService,
     EmbeddingSpaceProvisioning,
 )
 from ragforge.services.indexing import IndexingService
 from ragforge.services.llm_router import LLMRouter
+from ragforge.services.prompt import build_prompt_builder
 from ragforge.services.rag import RAGGenerationService
 from ragforge.services.reconciliation import QdrantReconciliationService
 from ragforge.services.retrieval import RetrievalService
 from ragforge.services.tenant_quota import TenantQuotaGuard, TenantQuotas
+from ragforge.services.usage import UsageRecorder
 
 logger = logging.getLogger(__name__)
 
@@ -516,6 +528,10 @@ def get_indexing_service(
         batch_size=app_settings.indexing_batch_size,
         lexical_index=lexical_index,
         collection_name=app_settings.qdrant_collection,
+        file_loader=ExtractedFileLoader(get_document_extractor(app_settings, request=request)),
+        structure_chunker=StructureChunker(
+            app_settings.structure_chunk_chars, app_settings.structure_chunk_overlap
+        ),
     )
     if request is not None:
         request.app.state.indexing_service = service
@@ -544,6 +560,8 @@ def get_rag_service(
     llm_router = LLMRouter(
         primary_provider=primary_provider,
         fallback_provider=fallback_provider,
+        metrics=get_metrics(request) if request is not None else None,
+        prices=LLMPrices(app_settings.llm_prices),
     )
     service = RAGGenerationService(
         retrieval_service=retrieval_service,
@@ -557,6 +575,11 @@ def get_rag_service(
         hybrid_candidate_k=app_settings.hybrid_candidate_k,
         rerank_timeout_seconds=app_settings.rerank_timeout_seconds,
         metrics=get_metrics(request) if request is not None else None,
+        prompt_builder=build_prompt_builder(app_settings.rag_prompt_version),
+        claim_verifier=(
+            LLMClaimVerifier(llm_router) if app_settings.claim_verification == "llm" else None
+        ),
+        withhold_unsupported=app_settings.withhold_unsupported_answers,
     )
     if request is not None:
         request.app.state.rag_service = service
@@ -730,6 +753,62 @@ def get_api_credential_service(
     return service
 
 
+def get_document_extractor(
+    settings: Annotated[Settings | None, Depends(get_settings)] = None,
+    request: Request = None,  # type: ignore[assignment]
+) -> BaseDocumentExtractor:
+    """App-scoped extractor; its limits on concurrent files hold for the whole process."""
+    if request is not None and get_document_extractor in request.app.dependency_overrides:
+        return cast(
+            BaseDocumentExtractor, request.app.dependency_overrides[get_document_extractor]()
+        )
+    app_settings = _resolve_settings(settings, request)
+    if request is not None:
+        cached = getattr(request.app.state, "document_extractor", None)
+        if cached is not None:
+            return cast(BaseDocumentExtractor, cached)
+    extractor = build_extractor(
+        app_settings, metrics=get_metrics(request) if request is not None else None
+    )
+    if request is not None:
+        request.app.state.document_extractor = extractor
+    return extractor
+
+
+def get_document_catalog(request: Request) -> BaseDocumentCatalog:
+    """Reader of stored documents.
+
+    Raises:
+        ConfigurationError: no database is configured.
+    """
+    get_uow_factory(request=request)  # creates the app-scoped engine on first use
+    return PostgresDocumentCatalog(request.app.state.postgres_resource.session_factory)
+
+
+def get_usage_store(request: Request) -> BaseUsageStore:
+    """Store of usage statistics.
+
+    Raises:
+        ConfigurationError: no database is configured.
+    """
+    get_uow_factory(request=request)  # creates the app-scoped engine on first use
+    return PostgresUsageStore(request.app.state.postgres_resource.session_factory)
+
+
+def start_usage_recorder(request: Request) -> UsageRecorder | None:
+    """Count the usage of this process in PostgreSQL, or None if that is off."""
+    settings = _resolve_settings(None, request)
+    if (
+        not settings.usage_tracking_enabled
+        or settings.database_url is None
+        or get_uow_factory in request.app.dependency_overrides  # test wiring without an engine
+    ):
+        return None
+    recorder = UsageRecorder.from_settings(settings, get_usage_store(request), get_metrics(request))
+    recorder.start(settings.usage_flush_seconds)
+    return recorder
+
+
 def get_distributed_ingestion_service(
     settings: Annotated[Settings | None, Depends(get_settings)] = None,
     request: Request = None,  # type: ignore[assignment]
@@ -754,6 +833,10 @@ def get_distributed_ingestion_service(
     service = DistributedIngestionService(
         uow_factory=uow_factory,
         provisioning_space=configured_provisioning_space(app_settings, request=request),
+        extractor=get_document_extractor(app_settings, request=request),
+        structure_chunker=StructureChunker(
+            app_settings.structure_chunk_chars, app_settings.structure_chunk_overlap
+        ),
     )
     if request is not None:
         request.app.state.distributed_ingestion_service = service
@@ -830,6 +913,8 @@ __all__ = [
     "get_retrieval_service",
     "get_state_store",
     "get_uow_factory",
+    "get_usage_store",
     "get_vector_store",
     "reset_dependencies",
+    "start_usage_recorder",
 ]

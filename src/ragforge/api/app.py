@@ -8,14 +8,16 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from ragforge.api.dependencies import get_reranker
+from ragforge.api.dependencies import get_reranker, start_usage_recorder
 from ragforge.api.errors import map_domain_exception
 from ragforge.api.limits import RequestBodyLimitMiddleware, RequestLimiter
 from ragforge.api.observability import RequestMetricsMiddleware
+from ragforge.api.routes.documents import router as documents_router
 from ragforge.api.routes.health import router as health_router
 from ragforge.api.routes.ingest import metrics_router
 from ragforge.api.routes.ingest import router as ingest_router
 from ragforge.api.routes.query import router as query_router
+from ragforge.api.routes.usage import router as usage_router
 from ragforge.api.security import validate_api_auth_configuration
 from ragforge.core.config import Settings, get_settings, is_production_like
 from ragforge.core.logging import setup_logging
@@ -39,7 +41,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # A missing model must stop the deployment, not the first question. The model is
             # shared by the process, so requests find it loaded.
             await asyncio.to_thread(get_reranker, app_settings)
+    # Dependencies are wired per request; this one belongs to the application.
+    usage = start_usage_recorder(Request({"type": "http", "app": app}))
     yield
+    if usage is not None:
+        await usage.close()  # writes the rest, so before the database connections close
     # Shutdown: Release any application-scoped closables
     closables = getattr(app.state, "_closables", [])
     for resource in closables:
@@ -99,7 +105,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RAGForgeError)
     async def handle_ragforge_error(_request: Request, exc: RAGForgeError) -> JSONResponse:
         status_code, detail = map_domain_exception(exc)
-        logger.error(
+        logger.log(
+            logging.ERROR if status_code >= 500 else logging.WARNING,
             "Domain error handled at API boundary (%s, status=%d): %s",
             type(exc).__name__,
             status_code,
@@ -138,5 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(metrics_router)
     app.include_router(query_router, prefix=app_settings.api_v1_prefix)
     app.include_router(ingest_router, prefix=app_settings.api_v1_prefix)
+    app.include_router(documents_router, prefix=app_settings.api_v1_prefix)
+    app.include_router(usage_router, prefix=app_settings.api_v1_prefix)
 
     return app

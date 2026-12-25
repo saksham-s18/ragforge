@@ -15,7 +15,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from qdrant_client import AsyncQdrantClient
 
-from ragforge.adapters.chunkers import DeterministicChunker
+from ragforge.adapters.chunkers import StructureChunker
 from ragforge.adapters.embedding_space_registry import QdrantEmbeddingSpaceRegistry
 from ragforge.adapters.embeddings.factory import (
     EmbeddingProviderOptions,
@@ -39,6 +39,7 @@ from ragforge.domain.models import Document, EmbeddingSpaceSpec, TenantContext
 from ragforge.evaluation.catalog import CorpusDocument, EvaluationSet
 from ragforge.evaluation.experiment import RetrievalStrategy
 from ragforge.evaluation.multi_query import MultiQuerySelector
+from ragforge.ports.chunkers import BaseChunker
 from ragforge.ports.embeddings import BaseEmbeddingProvider
 from ragforge.ports.fusion import BaseScoreFusion
 from ragforge.ports.reranker import BaseReranker
@@ -65,6 +66,7 @@ class EvaluationBackend:
             hybrid_candidate_k=strategy.hybrid_candidate_k,
             # Unlimited: a slow computer should show as latency, not as other results.
             rerank_timeout_seconds=None,
+            drop_near_duplicates=strategy.drop_near_duplicates,
         )
         return MultiQuerySelector(selector) if strategy.query_expansion != "none" else selector
 
@@ -119,18 +121,31 @@ def _document(source: CorpusDocument) -> Document:
         content_hash=hashlib.sha256(source.content.encode("utf-8")).hexdigest(),
         raw_content=source.content,
         file_path=source.path,
+        layout=source.layout,
     )
 
 
 @asynccontextmanager
 async def memory_backend(
-    documents: Iterable[CorpusDocument], provider: BaseEmbeddingProvider, settings: Settings
+    documents: Iterable[CorpusDocument],
+    provider: BaseEmbeddingProvider,
+    settings: Settings,
+    chunker: BaseChunker | None = None,
 ) -> AsyncIterator[EvaluationBackend]:
     """Index ``documents`` in memory: exact vector search and BM25.
 
     The lexical channel is not PostgreSQL's, so ``lexical_ranking`` has no effect here.
+
+    Args:
+        documents: The corpus.
+        provider: Embedding provider.
+        settings: Settings of the reranker and the chunker.
+        chunker: Default: what ingestion uses, which is by structure for documents with a
+            layout and by characters for the others.
     """
-    chunker = DeterministicChunker()
+    chunker = chunker or StructureChunker(
+        settings.structure_chunk_chars, settings.structure_chunk_overlap
+    )
     store = InMemoryVectorStore(dimension=provider.dimension)
     lexical = BM25LexicalIndex(index_file=None)
     count = 0
@@ -159,6 +174,7 @@ async def memory_backend(
             lexical_index=lexical,
             fusion=_fusion(strategy),
             default_search_strategy=strategy.search,
+            adaptive_fusion=strategy.adaptive_fusion,
         )
 
     model = getattr(provider, "model_name", "")
@@ -170,6 +186,7 @@ async def memory_backend(
             "type": "memory",
             "vector_index": "exact, in memory",
             "lexical_index": "BM25, in memory",
+            "chunking": type(chunker).__name__,
             "chunks": count,
             "embedding_space": _space(spec),
         },
@@ -252,6 +269,7 @@ async def collection_backend(
                     rerank_candidates=settings.lexical_rerank_candidates,
                 ),
                 space_registry=registry,
+                adaptive_fusion=strategy.adaptive_fusion,
             )
 
         spec = (

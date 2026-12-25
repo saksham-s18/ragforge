@@ -1,0 +1,959 @@
+{
+ "name": "usgov",
+ "version": "1.0",
+ "split": "dev",
+ "description": "Development questions on eight public documents of the IRS and NIST, two of them in two versions.",
+ "corpus": "corpus.jsonl",
+ "cases": [
+  {
+   "id": "dev-exact-1",
+   "question": "What prescribed rate per square foot applies when I use the simplified method for a home office, and what is the largest area I can count?",
+   "category": "exact",
+   "difficulty": "easy",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "multiplying $5, the prescribed rate, by the area of your home used for a qualified business use",
+       "pages": [
+        10
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "limited to 300 square feet",
+       "pages": [
+        10
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$5 per square foot, for at most 300 square feet."
+  },
+  {
+   "id": "dev-exact-2",
+   "question": "What does CSF subcategory PR.DS-11 require?",
+   "category": "exact",
+   "difficulty": "easy",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "PR.DS-11: Backups of data are created, protected, maintained, and tested",
+       "pages": [
+        25
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Backups of data are created, protected, maintained, and tested."
+  },
+  {
+   "id": "dev-exact-3",
+   "question": "What does GOVERN 1.7 of the AI RMF say?",
+   "category": "exact",
+   "difficulty": "easy",
+   "relevance": {
+    "nist/ai-rmf-1.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "GOVERN 1.7: Processes and procedures are in place for decommissioning and phasing out AI systems safely",
+       "pages": [
+        28
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Processes and procedures are in place for decommissioning and phasing out AI systems safely, without increasing risks or decreasing the organization's trustworthiness."
+  },
+  {
+   "id": "dev-exact-4",
+   "question": "How long does a binding code stay valid in SP 800-63B-4?",
+   "category": "exact",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "The binding code SHALL be usable only once and SHALL be valid for a maximum of 10 minutes",
+       "pages": [
+        56
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "At most 10 minutes, and it can be used only once."
+  },
+  {
+   "id": "dev-table-1",
+   "question": "For 2025, how much gross income makes a single person under 65 file a return?",
+   "category": "table",
+   "difficulty": "easy",
+   "relevance": {
+    "irs/pub-501-2025.pdf": 2,
+    "irs/pub-501-2024.pdf": 0
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "single under 65 $15,750",
+       "pages": [
+        2
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$15,750."
+  },
+  {
+   "id": "dev-table-2",
+   "question": "What is the 2025 standard deduction for a married couple filing jointly when both are over 65 and one of them is blind?",
+   "category": "table",
+   "difficulty": "hard",
+   "relevance": {
+    "irs/pub-501-2025.pdf": 2,
+    "irs/pub-501-2024.pdf": 0
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Married filing jointly 3 36,300"
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$36,300 (three boxes checked)."
+  },
+  {
+   "id": "dev-table-3",
+   "question": "How much may a family daycare provider in Alaska deduct per lunch using the standard rates?",
+   "category": "table",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "Alaska $2.66 $5.10 $5.10 $1.52",
+       "pages": [
+        14
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$5.10 per lunch."
+  },
+  {
+   "id": "dev-table-4",
+   "question": "Which category identifier does the CSF use for Platform Security?",
+   "category": "table",
+   "difficulty": "easy",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Platform Security PR.PS",
+       "pages": [
+        20,
+        25
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Platform Security (PR.PS)",
+       "pages": [
+        20,
+        25
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "PR.PS."
+  },
+  {
+   "id": "dev-table-5",
+   "question": "In revision 3 of 800-63B, how often must someone log in again at each assurance level?",
+   "category": "table",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/sp-800-63b-rev3.pdf": 2,
+    "nist/sp-800-63b-rev4.pdf": 0
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "Reauthentication 30 days 12 hours or 30 minutes inactivity",
+       "pages": [
+        22
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "AAL1: every 30 days; AAL2: 12 hours or 30 minutes of inactivity; AAL3: 12 hours or 15 minutes of inactivity."
+  },
+  {
+   "id": "dev-semantic-1",
+   "question": "My family also watches TV in the room where I do my paperwork. Can I still write off that room?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "You do not meet the requirements of the exclusive use test if you use the area in question both for business and for personal purposes",
+       "pages": [
+        3
+       ]
+      },
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "The den is not used exclusively in your trade or business, so you cannot claim a deduction",
+       "pages": [
+        3
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "No. An area used for both business and personal purposes fails the exclusive use test."
+  },
+  {
+   "id": "dev-semantic-2",
+   "question": "We split up in March but the divorce isn't final. Is there a way to avoid filing as married separately?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "If you live apart from your spouse and meet certain tests, you may be able to file as head of household even if you aren't divorced or legally separated",
+       "pages": [
+        6
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "If you live apart from your spouse and meet certain tests, you may be able to file as head of household even if you aren't divorced or legally separated",
+       "pages": [
+        6
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Your spouse didn't live in your home during the last 6 months of the tax year",
+       "pages": [
+        8
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "Your spouse didn't live in your home during the last 6 months of the tax year",
+       "pages": [
+        8
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "you are considered unmarried because you live apart from your spouse and meet certain tests",
+       "pages": [
+        7
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "you are considered unmarried because you live apart from your spouse and meet certain tests",
+       "pages": [
+        7
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Possibly head of household, if you are considered unmarried because you lived apart from your spouse for the last 6 months and meet the other tests."
+  },
+  {
+   "id": "dev-semantic-3",
+   "question": "Why do people wrongly trust what a computer model says more than what a person says?",
+   "category": "semantic",
+   "difficulty": "hard",
+   "relevance": {
+    "nist/ai-rmf-1.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "AI systems are often perceived as being more objective than humans or as offering greater capabilities than general software",
+       "pages": [
+        9
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "AI systems are often perceived as being more objective than humans or as offering greater capabilities than general software."
+  },
+  {
+   "id": "dev-semantic-4",
+   "question": "Should a login page let people paste from their password vault?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/sp-800-63b-rev3.pdf": 2,
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "Verifiers SHOULD permit claimants to use the “paste” function when entering a password",
+       "pages": [
+        26
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "Verifiers SHOULD permit claimants to use “paste” functionality when entering a memorized secret",
+       "pages": [
+        25
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Yes. Verifiers should permit pasting, which facilitates password managers."
+  },
+  {
+   "id": "dev-semantic-5",
+   "question": "Which control in the security plan template is about following guests around the building?",
+   "category": "semantic",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/cui-ssp-template.docx": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/cui-ssp-template.docx",
+       "text": "Escort visitors and monitor visitor activity"
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Escort visitors and monitor visitor activity (physical protection)."
+  },
+  {
+   "id": "dev-long-1",
+   "question": "I run a small online shop from my apartment. It is the only place I work from. About half of the storage room is full of products that I sell, but we also keep our bicycles and winter clothes in there. A friend told me that this mixed use makes the whole thing non-deductible. Is that right for the storage part?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-587-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "you can deduct expenses for the business use of your home without meeting the exclusive use test",
+       "pages": [
+        3
+       ]
+      },
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "The expenses for the storage space are deductible even though you do not use this part of your basement exclusively for business",
+       "pages": [
+        3
+       ]
+      },
+      {
+       "document": "irs/pub-587-2025.pdf",
+       "text": "You use the part of your home in question for the storage of inventory or product samples",
+       "pages": [
+        3
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "No. Storage of inventory is an exception to the exclusive use test; the expenses for the storage space are deductible even though it is sometimes used personally, if the home is the only fixed location of the business and the space is used regularly."
+  },
+  {
+   "id": "dev-long-2",
+   "question": "We are writing the organizational part of our cybersecurity program. Management wants to know where we stand today and where we want to be in two years, and they asked for a structured way to describe both and to find what is missing between them. Which element of the framework is meant for that and what are the two parts called?",
+   "category": "long",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "A Current Profile specifies the Core outcomes that an organization is currently achieving",
+       "pages": [
+        11
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Analyze the gaps between the Current and Target Profiles, and create an action plan",
+       "pages": [
+        12
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "A Target Profile specifies the desired outcomes that an organization has selected",
+       "pages": [
+        11
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Analyze the gaps between the Current and Target Profiles, and create an action plan",
+       "pages": [
+        12
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "CSF Organizational Profiles: a Current Profile and a Target Profile; the gaps between them are analyzed and an action plan is created."
+  },
+  {
+   "id": "dev-multi-fact-1",
+   "question": "Name the three major categories of AI bias and the four functions of the AI RMF core.",
+   "category": "multi_fact",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/ai-rmf-1.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "systemic, computational and statistical, and human-cognitive",
+       "pages": [
+        23
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/ai-rmf-1.0.pdf",
+       "text": "GOVERN, MAP, MEASURE, and MANAGE",
+       "pages": [
+        5,
+        8,
+        25,
+        39
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Bias: systemic, computational and statistical, and human-cognitive. Functions: GOVERN, MAP, MEASURE and MANAGE."
+  },
+  {
+   "id": "dev-multi-fact-2",
+   "question": "How many wrong attempts does revision 4 allow before an authenticator is disabled, and how long may a texted recovery code stay valid?",
+   "category": "multi_fact",
+   "difficulty": "hard",
+   "relevance": {
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "to no more than 100 by disabling that authenticator",
+       "pages": [
+        41
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "10 minutes when sent via text message or voice",
+       "pages": [
+        59
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "No more than 100 consecutive failed attempts; 10 minutes for a code sent by text message."
+  },
+  {
+   "id": "dev-multi-document-1",
+   "question": "By how much did the standard deduction for single filers go up from 2024 to 2025?",
+   "category": "multi_document",
+   "difficulty": "hard",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "Single or Married filing separately $14,600",
+       "pages": [
+        24,
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "single under 65 $14,600",
+       "pages": [
+        2
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "Single or Married filing separately—$14,600",
+       "pages": [
+        24,
+        26
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Single or Married filing separately $15,750",
+       "pages": [
+        25,
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "single under 65 $15,750",
+       "pages": [
+        2
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Single or Married filing separately—$15,750",
+       "pages": [
+        25,
+        26
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "By $1,150, from $14,600 to $15,750."
+  },
+  {
+   "id": "dev-multi-document-2",
+   "question": "Do both the CSF and the CUI security plan template deal with protecting backups?",
+   "category": "multi_document",
+   "difficulty": "hard",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2,
+    "nist/cui-ssp-template.docx": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Backups of data are created, protected, maintained, and tested",
+       "pages": [
+        25
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/cui-ssp-template.docx",
+       "text": "Protect the confidentiality of backup CUI at storage locations"
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Yes. The CSF asks that backups are created, protected, maintained and tested (PR.DS-11); the template asks to protect the confidentiality of backup CUI at storage locations."
+  },
+  {
+   "id": "dev-conflict-1",
+   "question": "What is the minimum password length?",
+   "category": "conflict",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/sp-800-63b-rev3.pdf": 2,
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "to be a minimum of 15 characters in length",
+       "pages": [
+        25
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "Memorized secrets SHALL be at least 8 characters in length if chosen by the subscriber",
+       "pages": [
+        24
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "SHALL require subscriber-chosen memorized secrets to be at least 8 characters in length",
+       "pages": [
+        24
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Revision 4 (current): 15 characters when the password is the only factor, 8 with multi-factor authentication. Revision 3 (superseded): 8 characters.",
+   "metadata": {
+    "expected_status": "conflicting"
+   }
+  },
+  {
+   "id": "dev-conflict-2",
+   "question": "What is the minimum standard deduction of a dependent?",
+   "category": "conflict",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "Minimum standard deduction. 4. $1,300",
+       "pages": [
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "$1,300, or",
+       "pages": [
+        4,
+        24
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Minimum standard deduction. 4. $1,350",
+       "pages": [
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "$1,350, or",
+       "pages": [
+        4,
+        24
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$1,300 for 2024 and $1,350 for 2025.",
+   "metadata": {
+    "expected_status": "conflicting"
+   }
+  },
+  {
+   "id": "dev-conflict-3",
+   "question": "How much is the standard deduction for a head of household?",
+   "category": "conflict",
+   "difficulty": "medium",
+   "relevance": {
+    "irs/pub-501-2024.pdf": 2,
+    "irs/pub-501-2025.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "Head of household 21,900",
+       "pages": [
+        24,
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "Head of household—$21,900",
+       "pages": [
+        24,
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2024.pdf",
+       "text": "head of household under 65 $21,900",
+       "pages": [
+        2
+       ]
+      }
+     ]
+    },
+    {
+     "any_of": [
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Head of household 23,625",
+       "pages": [
+        25,
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "Head of household—$23,625",
+       "pages": [
+        25,
+        26
+       ]
+      },
+      {
+       "document": "irs/pub-501-2025.pdf",
+       "text": "head of household under 65 $23,625",
+       "pages": [
+        2
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "$21,900 for 2024 and $23,625 for 2025.",
+   "metadata": {
+    "expected_status": "conflicting"
+   }
+  },
+  {
+   "id": "dev-ambiguous-1",
+   "question": "password hints",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/sp-800-63b-rev3.pdf": 2,
+    "nist/sp-800-63b-rev4.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/sp-800-63b-rev4.pdf",
+       "text": "SHALL NOT permit the subscriber to store a hint",
+       "pages": [
+        25
+       ]
+      },
+      {
+       "document": "nist/sp-800-63b-rev3.pdf",
+       "text": "SHALL NOT permit the subscriber to store a “hint”",
+       "pages": [
+        25
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "Storing a hint that an unauthenticated claimant can see is not permitted."
+  },
+  {
+   "id": "dev-ambiguous-2",
+   "question": "supply chain",
+   "category": "ambiguous",
+   "difficulty": "medium",
+   "relevance": {
+    "nist/csf-2.0.pdf": 2
+   },
+   "evidence": [
+    {
+     "any_of": [
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Supply chain risks: An organization can use the CSF to foster cybersecurity risk oversight",
+       "pages": [
+        18
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Cybersecurity Supply Chain Risk Management (GV.SC)",
+       "pages": [
+        20,
+        22
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "GV.SC-05: Requirements to address cybersecurity risks in supply chains",
+       "pages": [
+        23
+       ]
+      },
+      {
+       "document": "nist/csf-2.0.pdf",
+       "text": "Cybersecurity SCRM (C-SCRM) is a systematic process",
+       "pages": [
+        18
+       ]
+      }
+     ]
+    }
+   ],
+   "expected_answer": "The CSF category GV.SC covers cybersecurity supply chain risk management."
+  },
+  {
+   "id": "dev-unanswerable-1",
+   "question": "What is the standard deduction for a single filer in 2026?",
+   "category": "unanswerable",
+   "difficulty": "hard",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "dev-unanswerable-2",
+   "question": "How much does the IRS charge to amend a return?",
+   "category": "unanswerable",
+   "difficulty": "medium",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "dev-unanswerable-3",
+   "question": "Which cloud provider does NIST recommend for storing CUI?",
+   "category": "unanswerable",
+   "difficulty": "medium",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "dev-unanswerable-4",
+   "question": "What penalty in dollars does the EU AI Act impose on providers?",
+   "category": "unanswerable",
+   "difficulty": "medium",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "dev-unanswerable-5",
+   "question": "What is the simplified home office rate per square meter in Canada?",
+   "category": "unanswerable",
+   "difficulty": "hard",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  },
+  {
+   "id": "dev-unanswerable-6",
+   "question": "Who wrote the software that NIST uses to certify password managers?",
+   "category": "unanswerable",
+   "difficulty": "medium",
+   "answerable": false,
+   "metadata": {
+    "expected_status": "insufficient"
+   }
+  }
+ ]
+}

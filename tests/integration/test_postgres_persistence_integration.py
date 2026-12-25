@@ -120,7 +120,7 @@ async def test_alembic_upgrade_downgrade_and_schema_structure(pg_engine: AsyncEn
         alembic_rev = (
             await conn.execute(text("SELECT version_num FROM alembic_version"))
         ).scalar_one()
-        assert alembic_rev == "20261223_0008"
+        assert alembic_rev == "20261225_0009"
 
         table_names = await conn.run_sync(
             lambda sync_conn: set(sa_inspect(sync_conn).get_table_names())

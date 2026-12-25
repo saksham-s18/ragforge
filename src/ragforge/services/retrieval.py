@@ -17,6 +17,7 @@ from ragforge.ports.fusion import BaseScoreFusion
 from ragforge.ports.lexical import BaseLexicalIndex
 from ragforge.ports.retrieval_authority import BaseTenantChunkAuthority
 from ragforge.ports.vector_store import BaseVectorStore
+from ragforge.services.query_analysis import analyze_query
 
 # Dense candidates over-fetched per requested result in tenant mode: the vector index may
 # still hold staged or superseded generations that the authority will reject.
@@ -48,7 +49,14 @@ class RetrievalService:
         chunk_authority: BaseTenantChunkAuthority | None = None,
         space_registry: BaseEmbeddingSpaceRegistry | None = None,
         metrics: PipelineMetrics | None = None,
+        adaptive_fusion: bool = False,
     ) -> None:
+        """Initialize the service.
+
+        ``adaptive_fusion`` weights the channels of hybrid search by the form of the question
+        (:mod:`ragforge.services.query_analysis`).
+        """
+        self._adaptive_fusion = adaptive_fusion
         self._metrics = metrics
         self._embedding_provider = embedding_provider
         self._vector_store = vector_store
@@ -156,6 +164,11 @@ class RetrievalService:
             )
 
         raise ValueError(f"Unsupported search strategy: {effective_strategy}")
+
+    def _fusion_for(self, fusion: BaseScoreFusion, raw_query: str) -> BaseScoreFusion:
+        if not self._adaptive_fusion:
+            return fusion
+        return fusion.weighted(*analyze_query(raw_query).channel_weights)
 
     async def _dense_search(
         self,
@@ -288,7 +301,7 @@ class RetrievalService:
             logger.debug("Dense results empty in hybrid search; returning lexical results.")
             return lexical_results
 
-        return self._fusion.fuse(
+        return self._fusion_for(self._fusion, raw_query).fuse(
             dense_results=dense_results,
             lexical_results=lexical_results,
             top_k=top_k,
@@ -413,7 +426,9 @@ class RetrievalService:
             authorized_ids = {c.chunk.id for c in dense} | {c.chunk.id for c in lexical}
             if not dense or not lexical:
                 return dense or self._rerank_positions(lexical, "lexical")
-            fused = self._fusion.fuse(dense_results=dense, lexical_results=lexical, top_k=top_k)
+            fused = self._fusion_for(self._fusion, raw_query).fuse(
+                dense_results=dense, lexical_results=lexical, top_k=top_k
+            )
             # Fusion may only reorder/merge authorized inputs; enforce it rather than trust it.
             return [c for c in fused if c.chunk.id in authorized_ids]
         raise ValueError(f"Unsupported search strategy: {strategy}")

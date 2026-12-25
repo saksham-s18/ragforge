@@ -17,15 +17,27 @@ from uuid import UUID
 
 from ragforge.core.config import Settings, get_settings
 from ragforge.core.logging import setup_logging
+from ragforge.core.pricing import LLMPrices
 from ragforge.domain.exceptions import RAGForgeError
 from ragforge.domain.models import TenantContext
 from ragforge.evaluation import catalog
+from ragforge.ports.llm import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
 
 GATE_FAILED = 2
 COMMANDS = frozenset(
-    {"datasets", "validate", "strategies", "run", "compare", "show", "answers", "import-beir"}
+    {
+        "datasets",
+        "validate",
+        "strategies",
+        "run",
+        "compare",
+        "show",
+        "answers",
+        "import-beir",
+        "import-files",
+    }
 )
 
 
@@ -84,6 +96,15 @@ def register_commands(sub: Any) -> None:
             "--provider",
             choices=["deterministic", "fastembed"],
             help="Embedding provider (default: from the configuration).",
+        )
+        parser.add_argument(
+            "--chunking",
+            choices=["structure", "characters"],
+            default="structure",
+            help=(
+                "structure: as ingestion does it, along sections and tables where the corpus "
+                "has them. characters: fixed windows (memory backend only)."
+            ),
         )
         tenant = parser.add_mutually_exclusive_group()
         tenant.add_argument("--tenant-id", type=UUID, help="Tenant UUID (collection backend).")
@@ -158,8 +179,31 @@ def register_commands(sub: Any) -> None:
         action="store_true",
         help="Also grade with the configured LLM provider (one paid call per answer).",
     )
+    answers.add_argument(
+        "--prompt-version",
+        choices=["1", "2"],
+        help="Prompt of the answers (default: of the settings).",
+    )
+    answers.add_argument(
+        "--claim-check",
+        choices=["lexical", "llm"],
+        help="How claims are checked with prompt version 2 (default: of the settings).",
+    )
+    answers.add_argument(
+        "--max-cost-usd",
+        type=float,
+        default=1.0,
+        help="Stop before the estimated cost of all model calls exceeds this (default: 1).",
+    )
     answers.add_argument("--judge-model", help="Model of the judge (default: of the settings).")
     answers.add_argument("--json", action="store_true", help="Print the full report as JSON.")
+
+    files = sub.add_parser(
+        "import-files", help="Make a corpus from downloaded PDF, DOCX, HTML or text files."
+    )
+    files.add_argument("sources", type=Path, help="JSON list of the files with checksums.")
+    files.add_argument("directory", type=Path, help="Where the downloaded files are.")
+    files.add_argument("target", type=Path, help="Corpus file to write, e.g. corpus.jsonl.")
 
     beir = sub.add_parser("import-beir", help="Convert an unpacked BEIR dataset.")
     beir.add_argument("source", type=Path, help="Directory with corpus.jsonl and qrels/.")
@@ -228,6 +272,7 @@ def _list_strategies(args: argparse.Namespace, settings: Settings) -> int:
 async def _backend(
     args: argparse.Namespace, settings: Settings, evaluation_set: catalog.EvaluationSet
 ) -> AsyncIterator[Any]:
+    from ragforge.adapters.chunkers import DeterministicChunker
     from ragforge.api.dependencies import get_embedding_provider
     from ragforge.evaluation.backends import collection_backend, memory_backend
     from ragforge.services.distributed_ingestion import derive_collection_uuid, derive_tenant_uuid
@@ -238,9 +283,12 @@ async def _backend(
         if tenant_given or collection_given:
             raise ValueError("Tenant and collection need --backend collection.")
         provider = get_embedding_provider(settings)
-        async with memory_backend(evaluation_set.documents, provider, settings) as backend:
+        chunker = DeterministicChunker() if args.chunking == "characters" else None
+        async with memory_backend(evaluation_set.documents, provider, settings, chunker) as backend:
             yield backend
         return
+    if args.chunking != "structure":
+        raise ValueError("--chunking needs --backend memory: a collection is already chunked.")
     if not (tenant_given and collection_given):
         raise ValueError(
             "--backend collection needs --tenant-id or --tenant-slug and --collection-id or "
@@ -371,12 +419,16 @@ async def _answers(args: argparse.Namespace, settings: Settings) -> int:
     from ragforge.api.dependencies import get_fallback_llm_provider, get_primary_llm_provider
     from ragforge.evaluation.answers import (
         AnswerReport,
+        BudgetedProvider,
         ExtractiveAnswerProvider,
         LLMJudge,
+        Spending,
         evaluate_answers,
     )
     from ragforge.evaluation.strategies import select_strategies
+    from ragforge.services.claim_verifier import LLMClaimVerifier
     from ragforge.services.llm_router import LLMRouter
+    from ragforge.services.prompt import build_prompt_builder
     from ragforge.services.rag import RAGGenerationService
 
     if args.judge_model and not args.judge:
@@ -384,18 +436,35 @@ async def _answers(args: argparse.Namespace, settings: Settings) -> int:
     [strategy] = select_strategies([args.strategy], settings)
     evaluation_set = catalog.load(args.dataset)
     generator: dict[str, Any]
+    spending, prices = Spending(args.max_cost_usd), LLMPrices(settings.llm_prices)
+    prompt = build_prompt_builder(args.prompt_version or settings.rag_prompt_version)
+    claim_check = args.claim_check or settings.claim_verification
+
+    def budgeted(provider: BaseLLMProvider) -> BaseLLMProvider:
+        return BudgetedProvider(provider, prices, spending)
+
     if args.generator == "extractive":
         router = LLMRouter(ExtractiveAnswerProvider())
         generator = {"provider": "extractive", "model": "extractive-v1"}
     else:
-        router = LLMRouter(get_primary_llm_provider(settings), get_fallback_llm_provider(settings))
+        fallback = get_fallback_llm_provider(settings)
+        router = LLMRouter(
+            budgeted(get_primary_llm_provider(settings)),
+            budgeted(fallback) if fallback is not None else None,
+        )
         generator = {
             "provider": settings.llm_provider,
             "model": settings.llm_model or "provider default",
             "temperature": settings.llm_temperature,
         }
+    generator |= {"prompt_version": prompt.version}
+    if prompt.grounded:
+        generator |= {"claim_check": claim_check}
     judge = (
-        LLMJudge(get_primary_llm_provider(settings), model=args.judge_model or settings.llm_model)
+        LLMJudge(
+            budgeted(get_primary_llm_provider(settings)),
+            model=args.judge_model or settings.llm_model,
+        )
         if args.judge
         else None
     )
@@ -409,13 +478,23 @@ async def _answers(args: argparse.Namespace, settings: Settings) -> int:
 
         report: AnswerReport = await evaluate_answers(
             evaluation_set,
-            RAGGenerationService(backend.retrieval_for(strategy), router),
+            RAGGenerationService(
+                backend.retrieval_for(strategy),
+                router,
+                prompt_builder=prompt,
+                default_temperature=settings.llm_temperature,
+                default_max_tokens=settings.llm_max_tokens,
+                claim_verifier=(
+                    LLMClaimVerifier(router) if prompt.grounded and claim_check == "llm" else None
+                ),
+            ),
             select,
             backend=backend.description,
             strategy=strategy.model_dump(mode="json"),
             generator=generator,
             top_k=args.top_k,
             judge=judge,
+            usage=spending.to_dict,
         )
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -428,7 +507,16 @@ async def _answers(args: argparse.Namespace, settings: Settings) -> int:
             f"{report.answers} answers by {report.generator['provider']} "
             f"({report.generator['model']}), {report.refused} refused, {report.failed} failed\n"
         )
-        print("Deterministic metrics (answers averaged over)")
+        print("Outcomes")
+        for name, value in report.outcomes.items():
+            print(f"  {name:<24} {value:.3f}")
+        if report.usage["calls"]:
+            print(
+                f"\n{report.usage['calls']} model calls, {report.usage['input_tokens']} input and "
+                f"{report.usage['output_tokens']} output tokens, estimated "
+                f"${report.usage['estimated_cost_usd']:.4f}"
+            )
+        print("\nDeterministic metrics (answers averaged over)")
         for name, value in report.metrics.items():
             print(f"  {name:<22} {value:.3f}  ({report.counts[name]})")
         if report.judge is not None:
@@ -454,6 +542,9 @@ def run_evaluate_command(args: argparse.Namespace) -> int:
             return _compare(args)
         if command == "show":
             return _show(args)
+        if command == "import-files":
+            print(catalog.import_files(args.sources, args.directory, args.target))
+            return 0
         if command == "import-beir":
             written = catalog.import_beir(
                 args.source, args.target, name=args.name, dev_split=args.dev_split

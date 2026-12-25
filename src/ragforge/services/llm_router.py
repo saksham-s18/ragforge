@@ -1,14 +1,30 @@
+import asyncio
 import logging
+import time
 
+from ragforge.core.metrics import PipelineMetrics
+from ragforge.core.pricing import LLMPrices
 from ragforge.domain.exceptions import (
     AllLLMProvidersFailedError,
     LLMError,
+    LLMRateLimitError,
+    LLMTimeoutError,
     LLMTransientError,
 )
 from ragforge.domain.models import GenerationRequest, GenerationResponse
 from ragforge.ports.llm import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
+
+
+def _failure(exc: LLMError) -> str:
+    if isinstance(exc, LLMRateLimitError):
+        return "rate_limited"
+    if isinstance(exc, LLMTimeoutError):
+        return "timeout"
+    if isinstance(exc, LLMTransientError):
+        return "unavailable"
+    return "error"
 
 
 class LLMRouter:
@@ -23,13 +39,20 @@ class LLMRouter:
         self,
         primary_provider: BaseLLMProvider,
         fallback_provider: BaseLLMProvider | None = None,
+        *,
+        metrics: PipelineMetrics | None = None,
+        prices: LLMPrices | None = None,
     ) -> None:
         """Initialize the router with primary and optional fallback providers.
 
         Args:
             primary_provider: Main LLM provider adapter (e.g. GroqLLMProvider).
             fallback_provider: Optional backup LLM provider adapter (e.g. OpenAILLMProvider).
+            metrics: Recorder of latency, tokens and estimated cost of every model call.
+            prices: Prices of the models; calls to others count as "without price".
         """
+        self._metrics = metrics
+        self._prices = prices or LLMPrices()
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
 
@@ -45,6 +68,42 @@ class LLMRouter:
         if isinstance(exc, LLMError):
             return getattr(exc, "is_fallback_eligible", False)
         return False
+
+    async def _call(
+        self, provider: BaseLLMProvider, request: GenerationRequest
+    ) -> GenerationResponse:
+        """One model call, measured whether it succeeds or not."""
+        if self._metrics is None:
+            return await provider.generate(request)
+        started = time.perf_counter()
+        name = provider.provider_name
+        model = str(request.model or getattr(provider, "model", None) or "unknown")
+        outcome, tokens, cost = "error", (0, 0), 0 if name == "none" else None
+        try:
+            response = await provider.generate(request)
+            outcome = "ok"
+            if response.usage is not None:
+                tokens = (response.usage.prompt_tokens, response.usage.completion_tokens)
+                cost = self._prices.cost_nano_usd(name, model, *tokens)
+            return response
+        except LLMError as exc:
+            # Refused calls are not billed; a timeout may have been.
+            outcome, cost = _failure(exc), 0
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            self._metrics.observe_operation(
+                "verification" if request.metadata.get("purpose") else "generation",
+                time.perf_counter() - started,
+                outcome=outcome,
+                provider=name,
+                model=model,
+                input_tokens=tokens[0],
+                output_tokens=tokens[1],
+                cost_nano_usd=cost,
+            )
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Execute text generation with primary provider and bounded fallback failover.
@@ -66,7 +125,7 @@ class LLMRouter:
         )
 
         try:
-            response = await self.primary_provider.generate(request)
+            response = await self._call(self.primary_provider, request)
             logger.debug(
                 "Primary provider '%s' succeeded (model: %s)",
                 primary_name,
@@ -95,7 +154,7 @@ class LLMRouter:
             )
 
             try:
-                fallback_response = await self.fallback_provider.generate(request)
+                fallback_response = await self._call(self.fallback_provider, request)
                 logger.info(
                     "Fallback provider '%s' succeeded following primary failure (model: %s)",
                     fallback_name,

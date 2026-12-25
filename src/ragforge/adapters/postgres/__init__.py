@@ -1,5 +1,6 @@
 """PostgreSQL 16 storage adapter package (SQLAlchemy 2.x asyncpg + Alembic)."""
 
+from ragforge.adapters.postgres.catalog import PostgresDocumentCatalog
 from ragforge.adapters.postgres.credentials import PostgresApiCredentialRepository
 from ragforge.adapters.postgres.engine import create_postgres_engine, normalize_postgres_url
 from ragforge.adapters.postgres.exceptions import (
@@ -33,12 +34,14 @@ from ragforge.adapters.postgres.repositories import (
 from ragforge.adapters.postgres.retrieval import PostgresTenantChunkAuthority
 from ragforge.adapters.postgres.session import check_postgres_health, create_session_factory
 from ragforge.adapters.postgres.unit_of_work import PostgresUnitOfWork
+from ragforge.adapters.postgres.usage import PostgresUsageStore
 
 __all__ = [
     "PostgresApiCredentialRepository",
     "PostgresChunkRepository",
     "PostgresConcurrencyError",
     "PostgresConnectionError",
+    "PostgresDocumentCatalog",
     "PostgresDocumentRepository",
     "PostgresDocumentVersionRepository",
     "PostgresIndexingJobRepository",
@@ -48,6 +51,7 @@ __all__ = [
     "PostgresPersistenceError",
     "PostgresTenantChunkAuthority",
     "PostgresUnitOfWork",
+    "PostgresUsageStore",
     "TenantUsage",
     "acquire_collection_provisioning_lock",
     "acquire_document_lock",

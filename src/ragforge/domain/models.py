@@ -20,8 +20,10 @@ from pydantic import (
 )
 
 from ragforge.domain.enums import (
+    AnswerStatus,
     ApiCredentialStatus,
     ApiScope,
+    ClaimStatus,
     DocumentLifecycleStatus,
     DocumentStatus,
     DocumentVersionStatus,
@@ -35,6 +37,7 @@ from ragforge.domain.enums import (
     OutboxEventStatus,
     SearchStrategy,
 )
+from ragforge.domain.layout import DocumentLayout
 
 
 class Document(BaseModel):
@@ -45,6 +48,8 @@ class Document(BaseModel):
     source_type: MimeType
     content_hash: str
     raw_content: str | None = None
+    # Structure of ``raw_content``, known for documents extracted from files.
+    layout: DocumentLayout | None = None
     file_path: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     status: DocumentStatus = DocumentStatus.PENDING
@@ -547,6 +552,33 @@ class SourceReference(BaseModel):
         return self.end_char_idx
 
 
+class AnswerCitation(BaseModel):
+    """Place in a document that an answer cites as ``[number]``."""
+
+    number: int
+    document_id: UUID | str
+    chunk_id: UUID | str
+    document_title: str | None = None
+    source_path: str | None = None
+    page_number: int | None = None
+    # Last page, if the cited passage goes over a page break.
+    page_end: int | None = None
+    section_path: list[str] = Field(default_factory=list)
+
+
+class AnswerClaim(BaseModel):
+    """One sentence of an answer and what the documents say about it.
+
+    The status is the result of an automatic check, not a proof of truth.
+    """
+
+    text: str
+    status: ClaimStatus
+    # Documents the answer cites for it, and those that were found to support or deny it.
+    citations: list[int] = Field(default_factory=list)
+    evidence: list[int] = Field(default_factory=list)
+
+
 class RAGResponse(BaseModel):
     """End-to-end grounded response produced by RAGGenerationService."""
 
@@ -555,6 +587,10 @@ class RAGResponse(BaseModel):
     sources: list[SourceReference] = Field(default_factory=list)
     provider: str
     model: str
+    # The following are set by the grounded prompt only (see services/prompt.py).
+    status: AnswerStatus | None = None
+    citations: list[AnswerCitation] = Field(default_factory=list)
+    claims: list[AnswerClaim] = Field(default_factory=list)
     usage: LLMUsage | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -569,6 +605,22 @@ class RAGQueryRequest(BaseModel):
     temperature: float = 0.0
     max_tokens: int | None = None
     search_strategy: SearchStrategy | None = None
+
+
+class EvidencePassage(BaseModel):
+    """Where a document states a fact."""
+
+    document: str = Field(description="Source path of the document.")
+    text: str = Field(min_length=1, description="Verbatim excerpt of the document.")
+    pages: list[int] = Field(
+        default_factory=list, description="Pages with the excerpt, found independently."
+    )
+
+
+class EvidenceFact(BaseModel):
+    """A fact that an answer needs; any one of the passages is enough to know it."""
+
+    any_of: list[EvidencePassage] = Field(min_length=1)
 
 
 class EvaluationCase(BaseModel):
@@ -586,6 +638,10 @@ class EvaluationCase(BaseModel):
     )
     relevant_passages: list[str] = Field(
         default_factory=list, description="Verbatim excerpts of the corpus that answer it."
+    )
+    evidence: list[EvidenceFact] = Field(
+        default_factory=list,
+        description="Facts a complete answer needs, each with the passages that state it.",
     )
     answerable: bool = Field(
         default=True, description="False when the corpus deliberately holds no answer."

@@ -17,6 +17,7 @@ class MimeType(StrEnum):
     TXT = "text/plain"
     MARKDOWN = "text/markdown"
     DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    HTML = "text/html"
 
 
 class SearchStrategy(StrEnum):
@@ -83,6 +84,26 @@ class OutboxEventStatus(StrEnum):
     DEAD_LETTER = "dead_letter"
 
 
+class AnswerStatus(StrEnum):
+    """How far the documents answer a question."""
+
+    ANSWERED = "answered"
+    PARTIAL = "partial"
+    # The documents contradict each other; the answer says how.
+    CONFLICTING = "conflicting"
+    INSUFFICIENT = "insufficient"
+
+
+class ClaimStatus(StrEnum):
+    """What the documents say about one sentence of an answer."""
+
+    SUPPORTED = "supported"
+    # Similar words but not the same statement, or no citation that a reader could check.
+    WEAK = "weak"
+    UNSUPPORTED = "unsupported"
+    CONTRADICTORY = "contradictory"
+
+
 class ApiScope(StrEnum):
     """Least-privilege permissions grantable to an API credential."""
 
@@ -91,6 +112,7 @@ class ApiScope(StrEnum):
     DELETE = "delete"
     JOBS_READ = "jobs:read"
     JOBS_REPLAY = "jobs:replay"
+    USAGE_READ = "usage:read"
 
 
 class ApiCredentialStatus(StrEnum):

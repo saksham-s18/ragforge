@@ -13,6 +13,7 @@ from uuid import UUID
 from qdrant_client import AsyncQdrantClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ragforge.adapters.chunkers import StructureChunker
 from ragforge.adapters.embedding_space_registry import QdrantEmbeddingSpaceRegistry
 from ragforge.adapters.embeddings import (
     DeterministicEmbeddingProvider,
@@ -32,9 +33,11 @@ from ragforge.adapters.kafka import (
     ensure_kafka_topics,
 )
 from ragforge.adapters.lexical import BM25LexicalIndex
+from ragforge.adapters.loaders import ExtractedFileLoader
 from ragforge.adapters.postgres import (
     PostgresOperations,
     PostgresUnitOfWork,
+    PostgresUsageStore,
     create_postgres_engine,
     create_session_factory,
 )
@@ -47,6 +50,8 @@ from ragforge.adapters.vector_stores import (
 )
 from ragforge.cli_api_keys import register_parser as register_api_keys_parser
 from ragforge.cli_api_keys import run_api_keys_command
+from ragforge.cli_documents import register_parsers as register_documents_parsers
+from ragforge.cli_documents import run_documents_command
 from ragforge.cli_embeddings import register_parser as register_embeddings_parser
 from ragforge.cli_embeddings import run_embeddings_command
 from ragforge.cli_evaluate import COMMANDS as EVALUATE_COMMANDS
@@ -56,6 +61,8 @@ from ragforge.cli_ops import register_parsers as register_ops_parsers
 from ragforge.cli_ops import run_ops_command
 from ragforge.cli_outbox import register_parser as register_outbox_parser
 from ragforge.cli_outbox import run_outbox_command
+from ragforge.cli_usage import register_parser as register_usage_parser
+from ragforge.cli_usage import run_usage_command
 from ragforge.core.config import (
     Settings,
     get_settings,
@@ -79,6 +86,7 @@ from ragforge.domain.models import (
     RetrievalEvaluationReport,
 )
 from ragforge.evaluation import EvaluationRunner, load_evaluation_dataset
+from ragforge.extraction.runner import build_extractor
 from ragforge.ports.embeddings import BaseEmbeddingProvider
 from ragforge.ports.fusion import BaseScoreFusion
 from ragforge.ports.lexical import BaseLexicalIndex
@@ -96,6 +104,7 @@ from ragforge.services.indexing_worker import DistributedIndexingWorker
 from ragforge.services.outbox_publisher import OutboxPublisher
 from ragforge.services.reconciliation import QdrantReconciliationService, ReconciliationReport
 from ragforge.services.retrieval import RetrievalService
+from ragforge.services.usage import UsageRecorder
 
 logger = logging.getLogger("ragforge.cli")
 
@@ -411,6 +420,8 @@ def build_parser() -> argparse.ArgumentParser:
     register_embeddings_parser(subparsers)
     register_outbox_parser(subparsers)
     register_ops_parsers(subparsers)
+    register_usage_parser(subparsers)
+    register_documents_parsers(subparsers)
 
     # 'reconcile' subcommand
     reconcile_parser = subparsers.add_parser(
@@ -601,6 +612,10 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
             batch_size=batch_size,
             lexical_index=lexical_index,
             collection_name=collection_name if not args.in_memory else "in_memory",
+            file_loader=ExtractedFileLoader(build_extractor(settings)),
+            structure_chunker=StructureChunker(
+                settings.structure_chunk_chars, settings.structure_chunk_overlap
+            ),
         )
 
         return await service.index_path(
@@ -674,7 +689,7 @@ def _install_stop_signal_handlers(
 def print_distributed_ingestion_report(path: str, receipts: list[DistributedIngestReceipt]) -> None:
     """Print summary for asynchronous PostgreSQL + outbox ingestion."""
     queued = sum(1 for r in receipts if r.status == "pending")
-    unchanged = sum(1 for r in receipts if r.status == "unchanged")
+    unchanged = sum(1 for r in receipts if r.status == "skipped")
     chunks = sum(r.chunk_count for r in receipts)
     print("\n" + "=" * 54)
     print(" RAGFORGE DISTRIBUTED INGESTION REPORT")
@@ -690,8 +705,12 @@ def print_distributed_ingestion_report(path: str, receipts: list[DistributedInge
 async def execute_distributed_indexing(
     args: argparse.Namespace,
     settings: Settings,
+    failures: list[str] | None = None,
 ) -> list[DistributedIngestReceipt]:
-    """Commit document metadata, chunks, and outbox events into PostgreSQL."""
+    """Commit document metadata, chunks, and outbox events into PostgreSQL.
+
+    Files that cannot be extracted are skipped and named in ``failures``.
+    """
     if getattr(args, "in_memory", False):
         raise ValueError("--in-memory cannot be combined with --distributed.")
     batch_size = args.batch_size if args.batch_size is not None else settings.indexing_batch_size
@@ -728,7 +747,12 @@ async def execute_distributed_indexing(
                 ),
                 qdrant_collection=collection_name,
             ),
+            extractor=build_extractor(settings),
+            structure_chunker=StructureChunker(
+                settings.structure_chunk_chars, settings.structure_chunk_overlap
+            ),
         )
+        failed = failures if failures is not None else []
         return await service.ingest_path(
             args.path,
             tenant_id=tenant_id,
@@ -740,6 +764,7 @@ async def execute_distributed_indexing(
             embedding_provider_name=provider_name,
             embedding_model=settings.embedding_model,
             vector_dimension=dimension,
+            on_failure=lambda path, reason: failed.append(f"{path.name}: {reason}"),
         )
     finally:
         await engine.dispose()
@@ -918,6 +943,11 @@ async def execute_indexing_worker(args: argparse.Namespace, settings: Settings) 
         on_malformed_record=_handle_malformed,
         security=security,
     )
+    usage = (
+        UsageRecorder.from_settings(settings, PostgresUsageStore(session_factory), metrics)
+        if settings.usage_tracking_enabled
+        else None
+    )
     worker = DistributedIndexingWorker(
         uow_factory=lambda: PostgresUnitOfWork(session_factory),
         consumer=consumer,
@@ -951,9 +981,13 @@ async def execute_indexing_worker(args: argparse.Namespace, settings: Settings) 
         stop_event = asyncio.Event()
         _install_stop_signal_handlers(asyncio.get_running_loop(), stop_event)
         await _verify_schema(session_factory)
+        if usage is not None:
+            usage.start(settings.usage_flush_seconds)
         await worker.run(stop_event=stop_event)
         return 0
     finally:
+        if usage is not None:
+            await usage.close()
         await _close_resources(vector_store, qdrant_client)
         await engine.dispose()
 
@@ -1029,9 +1063,12 @@ def run_index_command(args: argparse.Namespace) -> int:
 
     try:
         if getattr(args, "distributed", False):
-            receipts = asyncio.run(execute_distributed_indexing(args, settings))
+            failures: list[str] = []
+            receipts = asyncio.run(execute_distributed_indexing(args, settings, failures))
             print_distributed_ingestion_report(args.path, receipts)
-            return 0
+            for failure in failures:
+                print(f"[ERROR] {failure}", file=sys.stderr)
+            return 1 if failures else 0
         result = asyncio.run(execute_indexing(args, settings))
         print_indexing_report(args.path, result)
         if not result.is_success:
@@ -1387,11 +1424,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
 
+    if args.command == "documents":
+        if getattr(args, "documents_command", None):
+            return run_documents_command(args)
+        parser.print_help()
+        return 0
+
     if args.command in {"ops", "config"}:
         if getattr(args, f"{args.command}_command", None):
             return run_ops_command(args)
         parser.print_help()
         return 0
+
+    if args.command == "usage":
+        return run_usage_command(args)
 
     if args.command == "evaluate":
         if getattr(args, "eval_target", None) == "retrieval":

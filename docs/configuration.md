@@ -79,8 +79,16 @@ are the development defaults.
 | `RAGFORGE_LLM_MODEL` | `openai/gpt-oss-120b` | Primary LLM model identifier |
 | `RAGFORGE_LLM_FALLBACK_PROVIDER` | `openai` | Optional fallback LLM provider identifier invoked on transient errors |
 | `RAGFORGE_LLM_FALLBACK_MODEL` | `gpt-6-luna` | Fallback LLM model identifier |
+| `RAGFORGE_LLM_PRICES` | `{"groq/openai/gpt-oss-120b": {"input": 0.33, "output": 0.71}, "groq/openai/gpt-oss-20b": {"input": 0.17, "output": 0.36}, "openai/gpt-6-luna": {"input": 0.1, "output": 0.5}}` | US dollars per million tokens as JSON, {"provider/model": {"input": 0.1, "output": 0.5}}, for cost estimates. The defaults are the providers' list prices of 2026-12-25; calls to a model without a price are counted separately |
+| `RAGFORGE_USAGE_TRACKING_ENABLED` | `True` | Count requests, tokens and estimated cost per tenant and API key in PostgreSQL (hourly sums, no questions or contents). Without a database only the metrics exist |
+| `RAGFORGE_USAGE_FLUSH_SECONDS` | `15.0` | How often a process adds its counts to PostgreSQL; a crash loses this much |
+| `RAGFORGE_USAGE_HOURLY_RETENTION_DAYS` | `30` | Days with hourly statistics; older ones are daily |
+| `RAGFORGE_USAGE_DAILY_RETENTION_DAYS` | `400` | Days after which usage statistics are deleted |
 | `RAGFORGE_LLM_TEMPERATURE` | `0.0` | Default sampling temperature for LLM generation |
 | `RAGFORGE_LLM_MAX_TOKENS` | `4096` | Default maximum token count for generated completions. Reasoning models spend part of it before the answer |
+| `RAGFORGE_RAG_PROMPT_VERSION` | `1` | Prompt for answers: 2 asks for inline citations and a status (answered, partial, conflicting, insufficient) and returns citations and checked claims; 1 is the plain prompt of earlier releases |
+| `RAGFORGE_CLAIM_VERIFICATION` | `lexical` | How the claims of an answer are checked (prompt version 2): lexical compares words, numbers and negation at no cost; llm asks the configured model, which understands paraphrases and costs a second call per answer |
+| `RAGFORGE_WITHHOLD_UNSUPPORTED_ANSWERS` | `False` | Refuse instead of returning an answer of which no claim has any support in the documents (prompt version 2) |
 | `RAGFORGE_LLM_TIMEOUT` | `30.0` | HTTP client timeout in seconds for LLM generation requests |
 | `RAGFORGE_INDEXING_BATCH_SIZE` | `32` | Default batch size for chunk embedding and upserting |
 | `RAGFORGE_INDEX_STATE_FILE` | `.ragforge/index_state.json` | Path to JSON file tracking document indexing state and content hashes |
@@ -107,6 +115,16 @@ are the development defaults.
 | `RAGFORGE_MAX_DOCUMENT_CHARS` | `2000000` | Largest document content accepted by POST /ingest, in characters |
 | `RAGFORGE_MAX_METADATA_BYTES` | `16384` | Largest document metadata object, as serialized JSON bytes |
 | `RAGFORGE_MAX_QUESTION_CHARS` | `4000` | Longest question accepted by POST /query, in characters |
+| `RAGFORGE_EXTRACTION_MAX_FILE_BYTES` | `10485760` | Largest file that is extracted; uploads are also bound by max_request_body_bytes |
+| `RAGFORGE_EXTRACTION_MAX_PAGES` | `500` | Most pages a PDF may have to be extracted |
+| `RAGFORGE_EXTRACTION_TIMEOUT_SECONDS` | `120.0` | Longest extraction of one file (a dense PDF takes about 0.5 s per page); then the process is ended and the file refused |
+| `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` | `1024` | Memory one extraction process may allocate (enforced on Linux) |
+| `RAGFORGE_EXTRACTION_MAX_CONCURRENT` | `2` | Files one API process extracts at the same time |
+| `RAGFORGE_EXTRACTION_MAX_WAITING` | `8` | Files that may wait for extraction; further uploads get 503 |
+| `RAGFORGE_OCR_ENABLED` | `False` | Recognize text on scanned PDF pages (needs the 'ocr' extra; takes seconds per page) |
+| `RAGFORGE_OCR_MAX_PAGES` | `20` | Most pages recognized per document; others stay without text |
+| `RAGFORGE_STRUCTURE_CHUNK_CHARS` | `1200` | Largest chunk of an extracted file, in characters without the title and headings put in front. Changing it indexes files again when they are next ingested |
+| `RAGFORGE_STRUCTURE_CHUNK_OVERLAP` | `150` | Characters repeated where a long paragraph is divided |
 | `RAGFORGE_RATE_LIMIT_QUERY_PER_MINUTE` | `300` | Queries per tenant per minute, per API process |
 | `RAGFORGE_RATE_LIMIT_INGEST_PER_MINUTE` | `1200` | Ingest requests per tenant per minute, per API process |
 | `RAGFORGE_RATE_LIMIT_OTHER_PER_MINUTE` | `600` | Delete, job-status and replay requests per tenant per minute, per process |

@@ -858,7 +858,12 @@ def test_application_never_fetches_caller_supplied_urls() -> None:
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
             found += [f"{path.name}: {n}" for n in names if n in forbidden]
-    assert found == []
+    # Reviewed: starts this interpreter with a fixed module, never a command from a request.
+    assert found == ["runner.py: subprocess"]
+    source = (root / "extraction" / "runner.py").read_text(encoding="utf-8")
+    assert source.count("subprocess.Popen(") == 1
+    assert '[sys.executable, "-m", "ragforge.extraction.child"]' in source
+    assert "shell" not in source
 
 
 async def test_announced_oversized_body_is_refused_without_reading_it() -> None:
