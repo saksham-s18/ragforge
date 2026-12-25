@@ -70,7 +70,9 @@ def compare_reports(
     if (before.k_values, before.top_k) != (after.k_values, after.top_k):
         raise EvaluationError("The reports were made with different K values or top_k.")
     base = before.result(baseline or strategy)
-    return compare(base, [after.result(strategy)], default_metrics(before.k_values))[0]
+    candidate = after.result(strategy)
+    metrics = default_metrics(before.k_values, set(base.metrics) & set(candidate.metrics))
+    return compare(base, [candidate], metrics)[0]
 
 
 def _table(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
@@ -139,7 +141,8 @@ def to_markdown(report: ExperimentReport) -> str:
         f"- Questions: {dataset['cases']} (fingerprint `{dataset['fingerprint'][:16]}`)",
         f"- Corpus: {dataset['documents']} documents "
         f"(fingerprint `{dataset['corpus_fingerprint'][:16]}`)",
-        f"- Index: {report.backend.get('vector_index')}; {report.backend.get('lexical_index')}",
+        f"- Index: {report.backend.get('vector_index')}; {report.backend.get('lexical_index')}; "
+        f"chunking: {report.backend.get('chunking', 'as ingested')}",
         f"- Embedding space: {space.get('provider')} {space.get('model')}, "
         f"{space.get('dimension')} dimensions (`{str(space.get('fingerprint'))[:16]}`)",
         f"- Chunks per question: {report.top_k}; questions in flight: {report.concurrency}; "
@@ -157,6 +160,8 @@ def to_markdown(report: ExperimentReport) -> str:
         f"ndcg@{k}",
         f"precision@{k}",
     ]
+    if any("passage_mrr" in r.metrics for r in report.strategies):
+        names += [f"passage_recall@{k}", "passage_mrr"]
     lines += _table(
         ("Strategy", *names),
         (
@@ -167,16 +172,19 @@ def to_markdown(report: ExperimentReport) -> str:
     if report.comparisons:
         lines += [f"## Compared with `{report.comparisons[0].baseline}`", ""]
         lines += comparison_table(report.comparisons)
+    main, name = f"ndcg@{k}", f"nDCG@{k}"
+    if f"passage_recall@{k}" in names:
+        main, name = f"passage_recall@{k}", f"Passage recall@{k}"
     for title, attribute in (("category", "by_category"), ("difficulty", "by_difficulty")):
         groups = sorted({g for r in report.strategies for g in getattr(r, attribute)})
         if groups:
-            lines += [f"## nDCG@{k} by {title}", ""]
+            lines += [f"## {name} by {title}", ""]
             lines += _table(
                 ("Strategy", *groups),
                 (
                     (
                         r.strategy.name,
-                        *(getattr(r, attribute)[g].get(f"ndcg@{k}", "n/a") for g in groups),
+                        *(getattr(r, attribute)[g].get(main, "n/a") for g in groups),
                     )
                     for r in report.strategies
                 ),
@@ -198,6 +206,8 @@ def to_markdown(report: ExperimentReport) -> str:
             "Empty",
             "Empty without answer",
             "Duplicates",
+            "Characters/question",
+            "Page correct",
         ),
         (
             (
@@ -211,6 +221,8 @@ def to_markdown(report: ExperimentReport) -> str:
                 r.empty_rate,
                 "n/a" if r.unanswerable_empty_rate is None else r.unanswerable_empty_rate,
                 r.duplicate_rate,
+                f"{r.context_chars:.0f}",
+                "n/a" if r.page_accuracy is None else r.page_accuracy,
             )
             for r in report.strategies
         ),

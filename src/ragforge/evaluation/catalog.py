@@ -12,6 +12,7 @@ as ``<set>/<split>``; any other set by the path of its split file. ``load`` alwa
 and the fingerprints identify exactly what a report was measured on.
 """
 
+import asyncio
 import hashlib
 import json
 from collections import Counter
@@ -20,9 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from ragforge.domain.exceptions import DatasetValidationError, DocumentNotFoundError
+from ragforge.domain.layout import DocumentLayout
 from ragforge.domain.models import EvaluationCase, EvaluationDataset
 from ragforge.evaluation.dataset import load_evaluation_dataset
 
@@ -38,6 +40,9 @@ class CorpusDocument(BaseModel):
     path: str
     title: str
     content: str
+    # Structure and checksum of the original file, for corpora made by ``import_files``.
+    layout: DocumentLayout | None = None
+    file_sha256: str | None = None
 
 
 def _digest(value: Any) -> str:
@@ -53,6 +58,9 @@ def corpus_fingerprint(documents: Iterable[CorpusDocument]) -> str:
 def dataset_fingerprint(dataset: EvaluationDataset) -> str:
     """Identity of questions and judgments; independent of the order of the cases."""
     cases = sorted((c.model_dump(mode="json") for c in dataset.cases), key=lambda c: str(c["id"]))
+    for case in cases:
+        if not case["evidence"]:
+            del case["evidence"]  # keeps the identity of datasets made before the field existed
     return _digest(
         {"name": dataset.name, "version": dataset.version, "split": dataset.split, "cases": cases}
     )
@@ -86,6 +94,12 @@ def dataset_problems(
         if n > 1
     ]
     contents = {d.path: d.content for d in documents} if documents is not None else None
+    cited = {p.document for c in dataset.cases for fact in c.evidence for p in fact.any_of}
+    normalized = {
+        path: f" {normalize_question(text)} "
+        for path, text in (contents or {}).items()
+        if path in cited
+    }
     for case in dataset.cases:
         where = f"case {case.id!r}"
         if not case.question.strip():
@@ -99,8 +113,22 @@ def dataset_problems(
             problems.append(f"{where}: marked unanswerable but has relevant documents")
         if case.answerable and case.relevance and not relevant:
             problems.append(f"{where}: only irrelevant judgments; mark it unanswerable instead")
+        if case.evidence and not case.answerable:
+            problems.append(f"{where}: marked unanswerable but has evidence")
+        passages = [p for fact in case.evidence for p in fact.any_of]
+        problems += [
+            f"{where}: evidence from {p.document!r}, which is not judged relevant"
+            for p in passages
+            if p.document not in relevant
+        ]
         if contents is None:
             continue
+        problems += [
+            f"{where}: evidence not found in {p.document!r}: {p.text[:60]!r}"
+            for p in passages
+            if p.document in normalized
+            and f" {normalize_question(p.text)} " not in normalized[p.document]
+        ]
         problems += [
             f"{where}: judged document {path!r} is not in the corpus"
             for path in case.judgments
@@ -222,6 +250,79 @@ def load(reference: str | Path) -> EvaluationSet:
     return EvaluationSet(dataset, tuple(documents))
 
 
+class SourceFile(BaseModel):
+    """An original file of a corpus that is not part of the repository."""
+
+    path: str = Field(description="Path in judgments.")
+    file: str = Field(description="File name in the download directory.")
+    url: str
+    sha256: str
+    title: str
+    license: str
+
+
+def import_files(sources: str | Path, directory: str | Path, target: str | Path) -> Path:
+    """Extract downloaded files into a corpus file, the way ingestion would.
+
+    Every file must be exactly the one the questions were written for.
+
+    Raises:
+        DatasetValidationError: a file differs from its checksum in ``sources``.
+        DocumentExtractionError: a file cannot be read.
+    """
+    from ragforge.extraction.model import ExtractedDocument, ExtractionLimits
+    from ragforge.extraction.runner import SubprocessDocumentExtractor
+
+    manifest = Path(sources)
+    if not manifest.is_file():
+        raise DocumentNotFoundError(f"Source list not found: {manifest}")
+    try:
+        files = TypeAdapter(list[SourceFile]).validate_json(manifest.read_bytes())
+    except ValidationError as exc:
+        raise DatasetValidationError(
+            f"Invalid source list '{manifest.name}': "
+            f"{exc.errors(include_url=False, include_input=False)}"
+        ) from exc
+    contents: list[tuple[SourceFile, bytes]] = []
+    for entry in files:
+        path = Path(directory) / entry.file
+        if not path.is_file():
+            raise DocumentNotFoundError(f"{path} is missing; download it from {entry.url}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != entry.sha256:
+            raise DatasetValidationError(
+                f"{path.name} is not the version the questions were written for "
+                f"(sha256 {hashlib.sha256(data).hexdigest()}, expected {entry.sha256})."
+            )
+        contents.append((entry, data))
+    extractor = SubprocessDocumentExtractor(
+        ExtractionLimits(), max_concurrent=4, max_waiting=len(contents)
+    )
+
+    async def extract_all() -> list[ExtractedDocument]:
+        return await asyncio.gather(*(extractor.extract(e.file, data) for e, data in contents))
+
+    documents = []
+    for (entry, _), extracted in zip(contents, asyncio.run(extract_all()), strict=True):
+        documents.append(
+            CorpusDocument(
+                path=entry.path,
+                title=entry.title,
+                content=extracted.text,
+                layout=extracted.layout,
+                file_sha256=entry.sha256,
+            )
+        )
+    corpus = Path(target)
+    corpus.parent.mkdir(parents=True, exist_ok=True)
+    corpus.write_text(
+        "".join(d.model_dump_json(exclude_none=True) + "\n" for d in documents),
+        encoding="utf-8",
+        newline="\n",
+    )
+    return corpus
+
+
 def import_beir(
     source: str | Path, target: str | Path, *, name: str, dev_split: str = "train"
 ) -> list[Path]:
@@ -252,7 +353,9 @@ def import_beir(
     out.mkdir(parents=True, exist_ok=True)
     corpus = out / "corpus.jsonl"
     corpus.write_text(
-        "".join(d.model_dump_json() + "\n" for d in documents), encoding="utf-8", newline="\n"
+        "".join(d.model_dump_json(exclude_none=True) + "\n" for d in documents),
+        encoding="utf-8",
+        newline="\n",
     )
     written = [corpus]
     held_out: set[str] = set()

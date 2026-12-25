@@ -6,7 +6,9 @@ evaluation, which therefore measures what production serves.
 
 import asyncio
 import logging
+import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -46,6 +48,7 @@ class ContextSelector:
         hybrid_candidate_k: int = 20,
         rerank_timeout_seconds: float | None = None,
         metrics: PipelineMetrics | None = None,
+        drop_near_duplicates: bool = False,
     ) -> None:
         """Initialize the selector.
 
@@ -57,7 +60,11 @@ class ContextSelector:
             hybrid_candidate_k: Depth of each channel of hybrid retrieval.
             rerank_timeout_seconds: Longest wait for the reranker (default: unlimited).
             metrics: Recorder of the latency and outcome of retrieval and reranking.
+            drop_near_duplicates: Skip chunks that repeat a better one, for example the same
+                paragraph in two versions of a document. Texts that differ in a number are
+                never duplicates.
         """
+        self._drop_near_duplicates = drop_near_duplicates
         self._retrieval_service = retrieval_service
         self._reranker = reranker
         self._rerank_candidate_k = rerank_candidate_k
@@ -85,6 +92,8 @@ class ContextSelector:
             depths.append(candidate_k if candidate_k is not None else self._hybrid_candidate_k)
         if self._reranker is not None:
             depths.append(candidate_k or self._rerank_depth(top_k, None))
+        if self._drop_near_duplicates:
+            depths.append(top_k * 2)
         return max(depths)
 
     def _rerank_depth(self, top_k: int, candidate_k: int | None) -> int:
@@ -137,6 +146,8 @@ class ContextSelector:
                 self._metrics.observe_operation(
                     "retrieval", retrieval_seconds, outcome=outcome, items=len(candidates)
                 )
+        if self._drop_near_duplicates:
+            candidates = without_near_duplicates(candidates)
         if self._reranker is None or not candidates:
             return ContextSelection(
                 candidates[:top_k],
@@ -178,6 +189,36 @@ class ContextSelector:
             rerank_seconds=rerank_seconds,
             reranked_pairs=len(shortlist),
         )
+
+
+_WORD = re.compile(r"\w+")
+_SHINGLE = 4
+# Share of common word sequences from which on two chunks say the same.
+_SAME_TEXT = 0.8
+
+
+def without_near_duplicates(candidates: Sequence[RetrievedChunk]) -> list[RetrievedChunk]:
+    """Candidates without those that repeat one before them; ranks are renumbered.
+
+    Two versions of a document share most paragraphs. Where they differ in a number, both are
+    kept: that difference may be the answer, or the conflict that the answer has to mention.
+    """
+    kept: list[RetrievedChunk] = []
+    seen: list[tuple[list[str], set[tuple[str, ...]]]] = []
+    for item in candidates:
+        prefix = (item.chunk.metadata.extra or {}).get("context_chars")
+        text = item.chunk.content[prefix if isinstance(prefix, int) else 0 :]
+        words = _WORD.findall(text.casefold())
+        numbers = sorted(w for w in words if w.isdigit())
+        shingles = {tuple(words[i : i + _SHINGLE]) for i in range(len(words) - _SHINGLE + 1)}
+        if shingles and any(
+            numbers == other_numbers and len(shingles & other) >= _SAME_TEXT * len(shingles | other)
+            for other_numbers, other in seen
+        ):
+            continue
+        seen.append((numbers, shingles))
+        kept.append(item.model_copy(update={"rank": len(kept) + 1}))
+    return kept
 
 
 def _restrict_to_candidates(

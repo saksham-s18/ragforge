@@ -34,6 +34,11 @@ class RelativeScoreFusion(BaseScoreFusion):
         self.dense_weight = dense_weight
         self.lexical_weight = lexical_weight
 
+    def weighted(self, dense_factor: float, lexical_factor: float) -> BaseScoreFusion:
+        return RelativeScoreFusion(
+            self.dense_weight * dense_factor, self.lexical_weight * lexical_factor
+        )
+
     @staticmethod
     def _relative(scores: dict[UUID, float]) -> dict[UUID, float]:
         if not scores:

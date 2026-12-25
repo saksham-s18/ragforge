@@ -607,6 +607,22 @@ class RAGQueryRequest(BaseModel):
     search_strategy: SearchStrategy | None = None
 
 
+class EvidencePassage(BaseModel):
+    """Where a document states a fact."""
+
+    document: str = Field(description="Source path of the document.")
+    text: str = Field(min_length=1, description="Verbatim excerpt of the document.")
+    pages: list[int] = Field(
+        default_factory=list, description="Pages with the excerpt, found independently."
+    )
+
+
+class EvidenceFact(BaseModel):
+    """A fact that an answer needs; any one of the passages is enough to know it."""
+
+    any_of: list[EvidencePassage] = Field(min_length=1)
+
+
 class EvaluationCase(BaseModel):
     """A single evaluation query and its ground-truth relevance criteria."""
 
@@ -622,6 +638,10 @@ class EvaluationCase(BaseModel):
     )
     relevant_passages: list[str] = Field(
         default_factory=list, description="Verbatim excerpts of the corpus that answer it."
+    )
+    evidence: list[EvidenceFact] = Field(
+        default_factory=list,
+        description="Facts a complete answer needs, each with the passages that state it.",
     )
     answerable: bool = Field(
         default=True, description="False when the corpus deliberately holds no answer."

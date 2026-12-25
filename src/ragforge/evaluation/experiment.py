@@ -33,6 +33,7 @@ from ragforge.evaluation.metrics import (
     score_ranking,
 )
 from ragforge.evaluation.multi_query import MultiQuerySelector, split_question
+from ragforge.evaluation.passages import found_facts, page_accuracy, score_passages
 from ragforge.services.context import ContextSelection, ContextSelector
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,8 @@ class RetrievalStrategy(BaseModel):
     reranker_weight: float = Field(default=0.5, gt=0, le=1)
     rerank_candidate_k: int = Field(default=20, gt=0)
     query_expansion: Literal["none", "sentences"] = "none"
+    adaptive_fusion: bool = False
+    drop_near_duplicates: bool = False
 
     @model_validator(mode="after")
     def _expansion_has_its_own_order(self) -> Self:
@@ -69,7 +72,11 @@ class RetrievalStrategy(BaseModel):
     @property
     def fingerprint(self) -> str:
         """Identity of the configuration without its name."""
-        payload = json.dumps(self.model_dump(mode="json", exclude={"name"}), sort_keys=True)
+        values = self.model_dump(mode="json", exclude={"name"})
+        for name in ("adaptive_fusion", "drop_near_duplicates"):
+            if not values[name]:
+                del values[name]  # keeps the identity from before these options existed
+        payload = json.dumps(values, sort_keys=True)
         return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
@@ -79,6 +86,8 @@ class RetrievedItem(BaseModel):
     score: float
     rerank_score: float | None = None
     grade: int | None = Field(default=None, description="None: not judged for this question")
+    page: int | None = None
+    evidence: bool | None = Field(default=None, description="Whether it states a needed fact")
 
 
 class CaseResult(BaseModel):
@@ -94,6 +103,8 @@ class CaseResult(BaseModel):
     metrics: dict[str, float] = Field(default_factory=dict)
     retrieved: list[RetrievedItem] = Field(default_factory=list)
     duplicate_rate: float = 0.0
+    page_accuracy: float | None = None
+    context_chars: int = 0
     candidates: int = 0
     reranked_pairs: int = 0
     latency_ms: float = 0.0
@@ -125,6 +136,10 @@ class StrategyResult(BaseModel):
     empty_rate: float
     unanswerable_empty_rate: float | None
     duplicate_rate: float
+    page_accuracy: float | None = Field(
+        default=None, description="Share of chunks with evidence that name its printed page"
+    )
+    context_chars: float = Field(default=0.0, description="Mean length of the selected chunks")
     latency_ms: LatencySummary
     rerank_latency_ms: LatencySummary
     queries_per_second: float
@@ -197,6 +212,10 @@ def score_selection(
     judgments = case.judgments
     documents = [_document(item) for item in selection.chunks]
     kind = _kind(case)
+    metrics = score_ranking(documents, judgments, k_values) if kind == "judged" else {}
+    found = found_facts(selection.chunks, case.evidence)
+    if case.evidence:
+        metrics |= score_passages(found, len(case.evidence), k_values)
     return CaseResult(
         case_id=case.id,
         question=case.question,
@@ -205,7 +224,7 @@ def score_selection(
         difficulty=case.difficulty,
         status="degraded" if selection.rerank_failure else "ok",
         problem=f"reranking: {selection.rerank_failure}" if selection.rerank_failure else None,
-        metrics=score_ranking(documents, judgments, k_values) if kind == "judged" else {},
+        metrics=metrics,
         retrieved=[
             RetrievedItem(
                 document=document,
@@ -213,10 +232,14 @@ def score_selection(
                 score=item.score,
                 rerank_score=item.rerank_score,
                 grade=judgments.get(document),
+                page=item.chunk.metadata.page_number,
+                evidence=bool(facts) if case.evidence else None,
             )
-            for document, item in zip(documents, selection.chunks, strict=True)
+            for document, item, facts in zip(documents, selection.chunks, found, strict=True)
         ],
         duplicate_rate=duplicate_rate(documents),
+        page_accuracy=page_accuracy(selection.chunks, case.evidence),
+        context_chars=sum(len(item.chunk.content) for item in selection.chunks),
         candidates=len(selection.candidates),
         reranked_pairs=selection.reranked_pairs,
         rerank_ms=selection.rerank_seconds * 1000,
@@ -225,6 +248,9 @@ def score_selection(
 
 def _failed(case: EvaluationCase, exc: Exception, k_values: Sequence[int]) -> CaseResult:
     kind = _kind(case)
+    metrics = score_ranking([], case.judgments, k_values) if kind == "judged" else {}
+    if case.evidence:
+        metrics |= score_passages([], len(case.evidence), k_values)
     return CaseResult(
         case_id=case.id,
         question=case.question,
@@ -234,7 +260,7 @@ def _failed(case: EvaluationCase, exc: Exception, k_values: Sequence[int]) -> Ca
         status="failed",
         problem=f"{type(exc).__name__}: {exc}",
         # A question without an answer scores 0: leaving it out would reward failing.
-        metrics=score_ranking([], case.judgments, k_values) if kind == "judged" else {},
+        metrics=metrics,
     )
 
 
@@ -260,7 +286,11 @@ def _embeddings_per_query(strategy: RetrievalStrategy, cases: Sequence[CaseResul
 
 def _mean_metrics(cases: Iterable[CaseResult]) -> dict[str, float]:
     rows = [case.metrics for case in cases if case.kind == "judged"]
-    return {name: fmean(row[name] for row in rows) for name in rows[0]} if rows else {}
+    if not rows:
+        return {}
+    # Passage metrics exist only if every question names its passages.
+    names = [name for name in rows[0] if all(name in row for row in rows)]
+    return {name: fmean(row[name] for row in rows) for name in names}
 
 
 def _grouped(cases: Sequence[CaseResult], attribute: str) -> dict[str, dict[str, float]]:
@@ -304,6 +334,12 @@ def summarize(
             empty_share([c for c in answered if c.kind == "unanswerable"]) if unanswerable else None
         ),
         duplicate_rate=fmean(c.duplicate_rate for c in answered) if answered else 0.0,
+        page_accuracy=(
+            fmean(pages)
+            if (pages := [c.page_accuracy for c in answered if c.page_accuracy is not None])
+            else None
+        ),
+        context_chars=fmean(c.context_chars for c in answered) if answered else 0.0,
         latency_ms=_latency([c.latency_ms for c in answered]),
         rerank_latency_ms=_latency([c.rerank_ms for c in answered] if reranks else []),
         queries_per_second=len(ordered) / wall_seconds if wall_seconds > 0 else 0.0,
@@ -427,10 +463,21 @@ def compare(
     return pairs
 
 
-def default_metrics(k_values: Sequence[int]) -> list[str]:
-    """The metrics decisions are based on, at the largest K."""
+def default_metrics(k_values: Sequence[int], available: Iterable[str] | None = None) -> list[str]:
+    """The metrics decisions are based on, at the largest K.
+
+    ``available``: metrics of a result; adds those about passages if it has them.
+    """
     k = max(k_values)
-    return [f"recall@{k}", "mrr", f"ndcg@{k}", f"precision@{k}"]
+    passages = [f"passage_recall@{k}", "passage_mrr"]
+    known = set(available or ())
+    return [
+        f"recall@{k}",
+        "mrr",
+        f"ndcg@{k}",
+        f"precision@{k}",
+        *(name for name in passages if name in known),
+    ]
 
 
 def _package_version() -> str:
@@ -515,6 +562,8 @@ async def run_experiment(
         concurrency=concurrency,
         strategies=results,
         comparisons=(
-            compare(reference, others, default_metrics(ks)) if others and reference.judged else []
+            compare(reference, others, default_metrics(ks, reference.metrics))
+            if others and reference.judged
+            else []
         ),
     )

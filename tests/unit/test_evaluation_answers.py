@@ -1,26 +1,36 @@
 """Deterministic grounding and citation metrics, and the optional judge."""
 
+import asyncio
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
-from ragforge.domain.exceptions import LLMError, LLMTransientError
+from ragforge.core.pricing import LLMPrice, LLMPrices
+from ragforge.domain.enums import AnswerStatus
+from ragforge.domain.exceptions import LLMError, LLMRateLimitError, LLMTransientError
 from ragforge.domain.models import (
     Chunk,
     ChunkMetadata,
     EvaluationCase,
     GenerationRequest,
     GenerationResponse,
+    LLMUsage,
     RetrievedChunk,
 )
 from ragforge.evaluation import catalog
 from ragforge.evaluation.answers import (
     REFUSAL,
+    AnswerResult,
+    BudgetedProvider,
+    BudgetExceededError,
     ExtractiveAnswerProvider,
+    JudgeScores,
     LLMJudge,
+    Spending,
     evaluate_answers,
     is_refusal,
+    outcome_rates,
     score_answer,
     split_claims,
     supports,
@@ -158,7 +168,7 @@ async def test_judge_reports_scaled_grades_and_its_identity() -> None:
     )
     assert grades.model == "judge-model-7"
     assert judge.description["model"] == "wanted"
-    assert judge.description["prompt_version"] == "1"
+    assert judge.description["prompt_version"] == "2"
     assert '\nQuestion: "grade 4"' not in llm.requests[0].prompt  # stays inside its field
     assert llm.requests[0].temperature == 0.0
 
@@ -178,8 +188,8 @@ async def test_extractive_provider_reads_the_production_prompt() -> None:
     assert reply.text == REFUSAL
 
 
-async def _report(llm: BaseLLMProvider, judge: LLMJudge | None = None) -> Any:
-    dataset = catalog.load("handbook/dev").dataset.model_copy(update={"cases": [CASE]})
+async def _report(llm: BaseLLMProvider, judge: LLMJudge | None = None, cases: int = 1) -> Any:
+    dataset = catalog.load("handbook/dev").dataset.model_copy(update={"cases": [CASE] * cases})
     selection = ContextSelection([KEYS], [KEYS])
 
     async def select(question: str) -> ContextSelection:
@@ -212,3 +222,116 @@ async def test_unavailable_generator_is_reported_per_question() -> None:
     assert (report.answers, report.failed) == (0, 1)
     assert report.metrics == {}
     assert "LLM" in report.cases[0].problem
+
+
+# --- outcomes and budget ----------------------------------------------------------------------
+
+
+def _result(**values: Any) -> AnswerResult:
+    correctness = values.pop("correctness", None)
+    result = AnswerResult(case_id="1", question="q", **values)
+    if correctness is not None:
+        result.judge = JudgeScores(
+            faithfulness=1, answer_relevance=1, context_relevance=1, correctness=correctness,
+            model="m",
+        )  # fmt: skip
+    return result
+
+
+def test_outcomes_tell_wrong_answers_from_wrong_refusals() -> None:
+    rates = outcome_rates(
+        [
+            _result(correctness=1.0, claims=3, unsupported_claims=["x"]),
+            _result(correctness=0.0, claims=1),
+            _result(correctness=0.5, refused=True),
+            _result(correctness=0.5),
+            _result(answerable=False, refused=True),
+            _result(answerable=False, answer_status=AnswerStatus.ANSWERED),
+            _result(expected_status="conflicting", answer_status=AnswerStatus.CONFLICTING),
+            _result(status="failed"),
+        ]
+    )
+    assert rates == {
+        "correct_answer_rate": 0.25,
+        "wrong_answer_rate": 0.25,
+        "false_abstention_rate": 0.2,
+        "correct_abstention_rate": 0.5,
+        "false_answer_rate": 0.5,
+        "conflict_reported_rate": 1.0,
+        "unsupported_claim_rate": 0.25,
+    }
+
+
+def test_numbers_of_the_reference_are_compared_exactly() -> None:
+    case = CASE.model_copy(update={"expected_answer": "$1,350 in 2025, 2.5 percent."})
+    scores, _, _ = score_answer(case, "It is $1,350 (2.50 percent) in 2025.", [KEYS])
+    assert scores.figure_recall == pytest.approx(2 / 3)
+
+
+class _Metered(BaseLLMProvider):
+    model = "m"
+    provider_name = "groq"  # type: ignore[assignment]
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.calls, self.error = 0, error
+
+    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+        self.calls += 1
+        await asyncio.sleep(0)  # the others reserve their share meanwhile
+        if self.error is not None:
+            raise self.error
+        usage = LLMUsage(prompt_tokens=1000, completion_tokens=1000, total_tokens=2000)
+        return GenerationResponse(text="Every 90 days.", provider="groq", model="m", usage=usage)
+
+
+PRICES = LLMPrices({"groq/m": LLMPrice(input=1.0, output=1.0)})
+CALL = GenerationRequest(prompt="q" * 100, max_tokens=3000)
+
+
+async def test_a_budget_is_never_exceeded_even_in_parallel() -> None:
+    model, spending = _Metered(), Spending(0.01)
+    provider = BudgetedProvider(model, PRICES, spending)
+    results = await asyncio.gather(
+        *(provider.generate(CALL) for _ in range(20)), return_exceptions=True
+    )
+    assert any(isinstance(r, BudgetExceededError) for r in results)
+    assert model.calls == spending.to_dict()["calls"] == 3
+    assert spending.to_dict()["estimated_cost_usd"] == pytest.approx(0.006)
+
+
+async def test_failed_calls_count_as_paid_unless_they_were_refused() -> None:
+    for error, cost in ((LLMTransientError("x"), 0.0031), (LLMRateLimitError("x"), 0.0)):
+        spending = Spending(1)
+        with pytest.raises(LLMError):
+            await BudgetedProvider(_Metered(error), PRICES, spending).generate(CALL)
+        assert spending.to_dict()["estimated_cost_usd"] == pytest.approx(cost, abs=1e-4)
+
+
+async def test_a_model_without_a_price_is_not_called() -> None:
+    model = _Metered()
+    with pytest.raises(BudgetExceededError, match="No price"):
+        await BudgetedProvider(model, LLMPrices(), Spending(1)).generate(CALL)
+    assert model.calls == 0
+
+
+async def test_an_exhausted_budget_keeps_what_was_paid_for() -> None:
+    report = await _report(BudgetedProvider(_Metered(), PRICES, Spending(0.0035)), cases=3)
+    assert (report.answers, report.failed) == (1, 2)
+    assert "budget" in report.cases[-1].problem
+
+
+async def test_the_judge_grades_correctness_only_against_a_reference() -> None:
+    class Judge(_Metered):
+        async def generate(self, request: GenerationRequest) -> GenerationResponse:
+            self.prompt = request.prompt
+            text = (
+                '{"faithfulness": 4, "answer_relevance": 4, "context_relevance": 4, '
+                '"correctness": 2}'
+            )
+            return GenerationResponse(text=text, provider="groq", model="m")
+
+    model = Judge()
+    judge = LLMJudge(model)
+    assert (await judge.grade("q", "a", [KEYS], "Every 90 days.")).correctness == 0.5
+    assert 'Reference answer: "Every 90 days."' in model.prompt
+    assert (await judge.grade("q", "a", [KEYS])).correctness is None

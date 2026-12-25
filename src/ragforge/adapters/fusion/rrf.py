@@ -45,6 +45,11 @@ class ReciprocalRankFusion(BaseScoreFusion):
         self.dense_weight = dense_weight
         self.lexical_weight = lexical_weight
 
+    def weighted(self, dense_factor: float, lexical_factor: float) -> BaseScoreFusion:
+        return ReciprocalRankFusion(
+            self.k, self.dense_weight * dense_factor, self.lexical_weight * lexical_factor
+        )
+
     def fuse(
         self,
         dense_results: Sequence[RetrievedChunk],

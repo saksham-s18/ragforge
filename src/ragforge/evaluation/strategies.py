@@ -55,6 +55,24 @@ _DESCRIBED: tuple[tuple[RetrievalStrategy, str], ...] = (
         ),
         "hybrid-score, long questions also searched by sentence (experiment only)",
     ),
+    (
+        RetrievalStrategy(
+            name="hybrid-score-adaptive",
+            fusion="relative_score",
+            hybrid_candidate_k=50,
+            adaptive_fusion=True,
+        ),
+        "hybrid-score, channels weighted by the form of the question (experiment only)",
+    ),
+    (
+        RetrievalStrategy(
+            name="hybrid-score-distinct",
+            fusion="relative_score",
+            hybrid_candidate_k=50,
+            drop_near_duplicates=True,
+        ),
+        "hybrid-score without chunks that repeat a better one (experiment only)",
+    ),
 )
 STRATEGIES = {strategy.name: strategy for strategy, _ in _DESCRIBED}
 DESCRIPTIONS = {strategy.name: text for strategy, text in _DESCRIBED} | {
