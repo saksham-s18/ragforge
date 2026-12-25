@@ -17,6 +17,7 @@ class MimeType(StrEnum):
     TXT = "text/plain"
     MARKDOWN = "text/markdown"
     DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    HTML = "text/html"
 
 
 class SearchStrategy(StrEnum):

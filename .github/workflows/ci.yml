@@ -91,7 +91,8 @@ jobs:
         run: |
           uv export --frozen --all-extras --no-emit-project --quiet -o /tmp/requirements.txt
           # CVE-2026-137940 (Pillow, no fixed release yet): needs ImageMath on a crafted image.
-          # Pillow is only installed because FastEmbed requires it; no image is ever opened.
+          # Pillow is installed for FastEmbed and pdfplumber. RAGForge never calls ImageMath, and
+          # uploaded files are parsed in a child process without secrets.
           uvx pip-audit@2.10.1 --require-hashes --disable-pip -r /tmp/requirements.txt \
             --ignore-vuln CVE-2026-137940
       - name: Secrets in the history

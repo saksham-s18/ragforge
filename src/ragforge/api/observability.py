@@ -54,7 +54,10 @@ _LATENCY_FIELDS = (
     "embedding_latency",
     "qdrant_upsert_latency",
     "rerank_latency",
+    "extraction_latency",
 )
+# Counters by one label with a fixed set of values.
+_LABELLED = {"api_auth_failures_total": "reason", "extractions_total": "outcome"}
 
 
 def _escape(value: str) -> str:
@@ -86,8 +89,9 @@ def render_prometheus(metrics: PipelineMetrics, backlog: dict[str, Any] | None) 
                     _line(f"{name}_seconds_count", value["count"]),
                 ],
             )
-        elif key == "api_auth_failures_total":
-            family(name, "counter", (_line(name, n, {"reason": r}) for r, n in value.items()))
+        elif key in _LABELLED:
+            label = _LABELLED[key]
+            family(name, "counter", [_line(name, n, {label: v}) for v, n in value.items()])
         elif isinstance(value, bool):
             family(name, "gauge", [_line(name, int(value))])
         elif isinstance(value, int | float):

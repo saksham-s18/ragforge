@@ -11,9 +11,10 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import UUID
 
-from ragforge.adapters.chunkers import DeterministicChunker
+from ragforge.adapters.chunkers import DeterministicChunker, StructureChunker
 from ragforge.adapters.loaders import (
     DOCUMENT_IDENTITY_VERSION,
+    ExtractedFileLoader,
     MarkdownDocumentLoader,
     TextDocumentLoader,
     canonicalize_source_path,
@@ -210,6 +211,7 @@ class _PreparedDoc:
     is_update: bool
     old_document_id: UUID | None
     content_hash: str
+    indexing_fingerprint: str | None = None
     previous_state_key: str | None = None
     previous_state_record: DocumentIndexRecord | None = None
     existing_vector_chunks: list[Chunk] = field(default_factory=list)
@@ -252,6 +254,8 @@ class IndexingService:
         batch_size: int = 32,
         lexical_index: BaseLexicalIndex | None = None,
         collection_name: str | None = None,
+        file_loader: ExtractedFileLoader | None = None,
+        structure_chunker: BaseChunker | None = None,
     ) -> None:
         """Initialize the indexing service.
 
@@ -264,6 +268,8 @@ class IndexingService:
             batch_size: Batch size for embedding and upsert operations (must be > 0).
             lexical_index: Optional lexical index adapter for hybrid/BM25 retrieval.
             collection_name: Logical target collection name for fingerprint & prune scoping.
+            file_loader: Also index PDF, DOCX and HTML files with this loader.
+            structure_chunker: Chunker for them (defaults to StructureChunker).
 
         Raises:
             ValueError: If batch_size <= 0.
@@ -274,6 +280,8 @@ class IndexingService:
         self._embedding_provider = embedding_provider
         self._vector_store = vector_store
         self._chunker = chunker or DeterministicChunker()
+        self._file_loader = file_loader
+        self._structure_chunker = structure_chunker or StructureChunker()
         self._state_store = state_store or InMemoryIndexStateStore()
         self._batch_size = batch_size
         self._lexical_index = lexical_index
@@ -298,7 +306,8 @@ class IndexingService:
     @property
     def supported_extensions(self) -> set[str]:
         """Set of supported lowercase file extensions."""
-        return set(self._loaders.keys())
+        extracted = self._file_loader.extensions if self._file_loader is not None else set()
+        return set(self._loaders) | extracted
 
     def _embedding_fingerprint_payload(self) -> dict[str, Any] | None:
         """Extract stable embedding provider metadata, or None if unidentifiable."""
@@ -380,6 +389,18 @@ class IndexingService:
             )
             return None
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    def _file_fingerprint(self, text_fingerprint: str | None) -> str | None:
+        """Fingerprint of extracted files.
+
+        Kept apart from that of text files, which would otherwise all be indexed again as
+        soon as extraction is added or changed.
+        """
+        chunker = self._structure_chunker.fingerprint_payload()
+        if text_fingerprint is None or chunker is None or self._file_loader is None:
+            return None
+        payload = [text_fingerprint, chunker, self._file_loader.fingerprint_payload()]
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _probe_path_exists(tracked_path: str) -> bool:
@@ -542,8 +563,9 @@ class IndexingService:
         prepared_docs: list[_PreparedDoc] = []
 
         await self._reconcile_journal()
-        current_fingerprint = self.compute_indexing_fingerprint()
-        if current_fingerprint is None:
+        text_fingerprint = self.compute_indexing_fingerprint()
+        file_fingerprint = self._file_fingerprint(text_fingerprint)
+        if text_fingerprint is None:
             logger.info(
                 "Indexing fingerprint unavailable for custom/opaque components; "
                 "incremental unchanged-file skip is disabled for this run."
@@ -555,6 +577,14 @@ class IndexingService:
             path_str = str(resolved_path)
             ext = resolved_path.suffix.lower()
             loader = self._loaders.get(ext)
+            current_fingerprint, chunker = text_fingerprint, self._chunker
+            if (
+                loader is None
+                and self._file_loader is not None
+                and ext in self._file_loader.extensions
+            ):
+                loader = self._file_loader
+                current_fingerprint, chunker = file_fingerprint, self._structure_chunker
 
             if loader is None:
                 err_msg = f"Unsupported file extension '{ext}' for file: {path_str}"
@@ -641,7 +671,7 @@ class IndexingService:
 
             # Chunk loaded document snapshot
             try:
-                chunks = list(self._chunker.chunk(doc))
+                chunks = list(chunker.chunk(doc))
             except (EmptyDocumentError, IngestionError) as exc:
                 err_msg = str(exc)
                 failed_count += 1
@@ -677,6 +707,7 @@ class IndexingService:
                     is_update=is_update,
                     old_document_id=old_doc_id,
                     content_hash=content_hash,
+                    indexing_fingerprint=current_fingerprint,
                     previous_state_key=state_key if existing_record is not None else None,
                     previous_state_record=existing_record,
                 )
@@ -760,7 +791,7 @@ class IndexingService:
                         content_hash=p.content_hash,
                         chunk_count=len(p.chunks),
                         identity_version=DOCUMENT_IDENTITY_VERSION,
-                        indexing_fingerprint=current_fingerprint,
+                        indexing_fingerprint=p.indexing_fingerprint,
                         collection_name=self._collection_name,
                         metadata={
                             "title": p.doc.title,

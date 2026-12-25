@@ -330,6 +330,55 @@ class Settings(BaseSettings):
         ge=1,
         description="Longest question accepted by POST /query, in characters",
     )
+    # Files: PDF, DOCX, HTML, Markdown and text (M2.4). Each is parsed in a process of its own.
+    extraction_max_file_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=1024,
+        description="Largest file that is extracted; uploads are also bound by "
+        "max_request_body_bytes",
+    )
+    extraction_max_pages: int = Field(
+        default=500, ge=1, description="Most pages a PDF may have to be extracted"
+    )
+    extraction_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0.0,
+        description="Longest extraction of one file (a dense PDF takes about 0.5 s per page); "
+        "then the process is ended and the file refused",
+    )
+    extraction_max_memory_mb: int = Field(
+        default=1024,
+        ge=128,
+        description="Memory one extraction process may allocate (enforced on Linux)",
+    )
+    extraction_max_concurrent: int = Field(
+        default=2, ge=1, description="Files one API process extracts at the same time"
+    )
+    extraction_max_waiting: int = Field(
+        default=8,
+        ge=0,
+        description="Files that may wait for extraction; further uploads get 503",
+    )
+    ocr_enabled: bool = Field(
+        default=False,
+        description="Recognize text on scanned PDF pages (needs the 'ocr' extra; takes "
+        "seconds per page)",
+    )
+    ocr_max_pages: int = Field(
+        default=20, ge=1, description="Most pages recognized per document; others stay without text"
+    )
+    structure_chunk_chars: int = Field(
+        default=1_200,
+        ge=200,
+        le=8_000,
+        description="Largest chunk of an extracted file, in characters without the title and "
+        "headings put in front. Changing it indexes files again when they are next ingested",
+    )
+    structure_chunk_overlap: int = Field(
+        default=150,
+        ge=0,
+        description="Characters repeated where a long paragraph is divided",
+    )
     rate_limit_query_per_minute: int = Field(
         default=300, ge=0, description="Queries per tenant per minute, per API process"
     )
@@ -653,6 +702,14 @@ class Settings(BaseSettings):
                 f"Unsupported fusion strategy '{v}'. Supported: 'rrf', 'relative_score'."
             )
         return strategy
+
+    @model_validator(mode="after")
+    def validate_structure_chunks(self) -> "Settings":
+        if self.structure_chunk_overlap > self.structure_chunk_chars // 2:
+            raise ValueError(
+                "structure_chunk_overlap must be at most half of structure_chunk_chars."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_search_strategy_configuration(self) -> "Settings":

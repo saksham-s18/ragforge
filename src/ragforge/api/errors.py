@@ -11,6 +11,7 @@ from ragforge.adapters.postgres.exceptions import (
 from ragforge.domain.exceptions import (
     AllLLMProvidersFailedError,
     ConfigurationError,
+    DocumentExtractionError,
     DocumentNotFoundError,
     EmbeddingError,
     EmbeddingModelNotFoundError,
@@ -158,8 +159,20 @@ _EXCEPTION_MAPPINGS: list[tuple[type[RAGForgeError], int, str]] = [
 ]
 
 
+# A file that cannot be read is the sender's to fix, except where noted.
+_EXTRACTION_STATUS = {
+    "unsupported": status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+    "too_large": status.HTTP_413_CONTENT_TOO_LARGE,
+    "busy": status.HTTP_503_SERVICE_UNAVAILABLE,
+}
+
+
 def map_domain_exception(exc: RAGForgeError) -> tuple[int, str]:
     """Map a domain RAGForgeError to a safe HTTP status code and sanitized message."""
+    if isinstance(exc, DocumentExtractionError):
+        # These messages are written for the sender and never quote the document.
+        code = _EXTRACTION_STATUS.get(exc.kind, status.HTTP_422_UNPROCESSABLE_CONTENT)
+        return code, exc.message
     for exc_type, status_code, detail in _EXCEPTION_MAPPINGS:
         if isinstance(exc, exc_type):
             return status_code, detail

@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from qdrant_client import AsyncQdrantClient
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from ragforge.adapters.chunkers import StructureChunker
 from ragforge.adapters.embedding_space_registry import QdrantEmbeddingSpaceRegistry
 from ragforge.adapters.embeddings import (
     DeterministicEmbeddingProvider,
@@ -22,7 +23,9 @@ from ragforge.adapters.embeddings.factory import (
 from ragforge.adapters.fusion import build_fusion
 from ragforge.adapters.lexical import BM25LexicalIndex
 from ragforge.adapters.llm import GroqLLMProvider, OpenAILLMProvider
+from ragforge.adapters.loaders import ExtractedFileLoader
 from ragforge.adapters.postgres import (
+    PostgresDocumentCatalog,
     PostgresOperations,
     PostgresTenantChunkAuthority,
     PostgresUnitOfWork,
@@ -45,8 +48,11 @@ from ragforge.domain.exceptions import (
     PersistenceError,
 )
 from ragforge.domain.models import is_valid_qdrant_collection_name
+from ragforge.extraction.runner import build_extractor
+from ragforge.ports.catalog import BaseDocumentCatalog
 from ragforge.ports.embedding_spaces import BaseEmbeddingSpaceRegistry
 from ragforge.ports.embeddings import BaseEmbeddingProvider
+from ragforge.ports.extraction import BaseDocumentExtractor
 from ragforge.ports.fusion import BaseScoreFusion
 from ragforge.ports.lexical import BaseLexicalIndex
 from ragforge.ports.llm import BaseLLMProvider
@@ -516,6 +522,10 @@ def get_indexing_service(
         batch_size=app_settings.indexing_batch_size,
         lexical_index=lexical_index,
         collection_name=app_settings.qdrant_collection,
+        file_loader=ExtractedFileLoader(get_document_extractor(app_settings, request=request)),
+        structure_chunker=StructureChunker(
+            app_settings.structure_chunk_chars, app_settings.structure_chunk_overlap
+        ),
     )
     if request is not None:
         request.app.state.indexing_service = service
@@ -730,6 +740,38 @@ def get_api_credential_service(
     return service
 
 
+def get_document_extractor(
+    settings: Annotated[Settings | None, Depends(get_settings)] = None,
+    request: Request = None,  # type: ignore[assignment]
+) -> BaseDocumentExtractor:
+    """App-scoped extractor; its limits on concurrent files hold for the whole process."""
+    if request is not None and get_document_extractor in request.app.dependency_overrides:
+        return cast(
+            BaseDocumentExtractor, request.app.dependency_overrides[get_document_extractor]()
+        )
+    app_settings = _resolve_settings(settings, request)
+    if request is not None:
+        cached = getattr(request.app.state, "document_extractor", None)
+        if cached is not None:
+            return cast(BaseDocumentExtractor, cached)
+    extractor = build_extractor(
+        app_settings, metrics=get_metrics(request) if request is not None else None
+    )
+    if request is not None:
+        request.app.state.document_extractor = extractor
+    return extractor
+
+
+def get_document_catalog(request: Request) -> BaseDocumentCatalog:
+    """Reader of stored documents.
+
+    Raises:
+        ConfigurationError: no database is configured.
+    """
+    get_uow_factory(request=request)  # creates the app-scoped engine on first use
+    return PostgresDocumentCatalog(request.app.state.postgres_resource.session_factory)
+
+
 def get_distributed_ingestion_service(
     settings: Annotated[Settings | None, Depends(get_settings)] = None,
     request: Request = None,  # type: ignore[assignment]
@@ -754,6 +796,10 @@ def get_distributed_ingestion_service(
     service = DistributedIngestionService(
         uow_factory=uow_factory,
         provisioning_space=configured_provisioning_space(app_settings, request=request),
+        extractor=get_document_extractor(app_settings, request=request),
+        structure_chunker=StructureChunker(
+            app_settings.structure_chunk_chars, app_settings.structure_chunk_overlap
+        ),
     )
     if request is not None:
         request.app.state.distributed_ingestion_service = service

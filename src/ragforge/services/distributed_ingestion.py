@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
-from ragforge.adapters.chunkers import DeterministicChunker
+from ragforge.adapters.chunkers import DeterministicChunker, StructureChunker
 from ragforge.adapters.loaders import (
     DOCUMENT_IDENTITY_VERSION,
     MarkdownDocumentLoader,
@@ -29,6 +29,7 @@ from ragforge.adapters.postgres import (
 )
 from ragforge.adapters.postgres.embedding_spaces import max_collection_generation
 from ragforge.adapters.postgres.unit_of_work import PostgresUnitOfWork
+from ragforge.core.context import new_correlation_id
 from ragforge.domain.enums import (
     DocumentLifecycleStatus,
     DocumentVersionStatus,
@@ -40,6 +41,7 @@ from ragforge.domain.enums import (
 )
 from ragforge.domain.exceptions import (
     ConfigurationError,
+    DocumentExtractionError,
     DocumentNotFoundError,
     EmbeddingSpaceCompatibilityError,
     EmbeddingSpaceConflictError,
@@ -59,12 +61,18 @@ from ragforge.domain.models import (
     StoredChunkRecord,
     StoredDocumentRecord,
 )
+from ragforge.extraction.formats import EXTENSIONS, detect_format
+from ragforge.extraction.model import ExtractedDocument
 from ragforge.ports.chunkers import BaseChunker
 from ragforge.ports.embeddings import BaseEmbeddingProvider
+from ragforge.ports.extraction import BaseDocumentExtractor
 from ragforge.ports.loaders import BaseDocumentLoader
 from ragforge.services.indexing import discover_documents
 
 logger = logging.getLogger(__name__)
+
+# Version metadata of extracted files: hash of the file and how it was extracted.
+_SOURCE_KEY = "source_file"
 
 RAGFORGE_TENANT_NAMESPACE = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 RAGFORGE_CHUNK_NAMESPACE = UUID("6ba7b814-9dad-11d1-80b4-00c04fd430c8")
@@ -121,6 +129,12 @@ def migration_shadow_generation(collection: CollectionRecord) -> int | None:
     if isinstance(raw, int) and not isinstance(raw, bool) and raw != collection.active_generation:
         return raw
     return None
+
+
+def document_date(properties: dict[str, str]) -> dict[str, str]:
+    """When the file says it was last changed, for the label of its sources."""
+    modified = properties.get("modified", "")
+    return {"document_modified": modified} if modified else {}
 
 
 @dataclass(frozen=True)
@@ -206,9 +220,15 @@ class DistributedIngestionService:
         loaders: dict[str, BaseDocumentLoader] | None = None,
         embedding_provider: BaseEmbeddingProvider | None = None,
         provisioning_space: EmbeddingSpaceProvisioning | None = None,
+        extractor: BaseDocumentExtractor | None = None,
+        structure_chunker: BaseChunker | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._chunker = chunker or DeterministicChunker()
+        # For files whose structure is known; text sent as text keeps its chunker, or an
+        # upgrade would index every existing document again.
+        self._structure_chunker = structure_chunker or StructureChunker()
+        self._extractor = extractor
         self._embedding_provider = embedding_provider
         self._provisioning_space = provisioning_space
         if loaders is not None:
@@ -232,11 +252,13 @@ class DistributedIngestionService:
         *,
         collection: CollectionRecord,
         collection_generation: int,
+        extracted: bool = False,
     ) -> str:
+        chunker = self._structure_chunker if extracted else self._chunker
         chunker_fp = (
-            self._chunker.fingerprint_payload()
-            if hasattr(self._chunker, "fingerprint_payload")
-            else {"type": type(self._chunker).__qualname__}
+            chunker.fingerprint_payload()
+            if hasattr(chunker, "fingerprint_payload")
+            else {"type": type(chunker).__qualname__}
         )
         payload = {
             "identity_version": DOCUMENT_IDENTITY_VERSION,
@@ -269,9 +291,15 @@ class DistributedIngestionService:
         embedding_provider_name: str = "deterministic",
         embedding_model: str = "deterministic-64",
         vector_dimension: int = 64,
+        extracted: ExtractedDocument | None = None,
+        source_metadata: dict[str, Any] | None = None,
     ) -> DistributedIngestReceipt:
-        """Persist document, version, chunks, job, and outbox event in one PostgreSQL TX."""
-        corr_id = correlation_id or uuid4()
+        """Persist document, version, chunks, job, and outbox event in one PostgreSQL TX.
+
+        ``extracted`` and ``source_metadata`` are set by :meth:`ingest_file` only: the
+        structure of ``content`` and what identifies the file it came from.
+        """
+        corr_id = correlation_id or new_correlation_id()
         norm_source = canonical_source_path.strip()
         if not norm_source:
             raise ValueError("canonical_source_path must not be empty.")
@@ -280,7 +308,13 @@ class DistributedIngestionService:
         )
         doc_id = derive_scoped_document_id(tenant_id, collection_id, norm_source)
         content_hash = self._sha256_text(content)
+        if extracted is not None:
+            # Pages and headings are part of what is indexed, not only the words.
+            content_hash = self._sha256_text(
+                content_hash + doc_title + extracted.layout.model_dump_json()
+            )
         source_bytes = len(content.encode("utf-8"))
+        chunker = self._chunker if extracted is None else self._structure_chunker
 
         # Chunk strictly OUTSIDE the database transaction
         transient_doc = Document(
@@ -289,11 +323,12 @@ class DistributedIngestionService:
             source_type=mime_type,
             content_hash=content_hash,
             raw_content=content,
+            layout=extracted.layout if extracted is not None else None,
             file_path=norm_source,
             metadata=dict(metadata or {}),
         )
         # CPU-bound (seconds for the largest accepted documents): keep the event loop free.
-        raw_chunks = await asyncio.to_thread(self._chunker.chunk, transient_doc)
+        raw_chunks = await asyncio.to_thread(chunker.chunk, transient_doc)
 
         async with self._uow_factory() as uow:
             # FOR SHARE: parallel ingestions are fine, but a migration start/finalize
@@ -348,7 +383,15 @@ class DistributedIngestionService:
                         tenant_id, collection_id, collection.active_generation, space.id
                     )
                     await uow.embedding_spaces.set_collection_space(tenant_id, collection_id, space)
-                    collection = collection.model_copy(update={"embedding_space_id": space.id})
+                    # What the row now holds. The fingerprint below is made from it, and the
+                    # next ingestion compares its own, made from the row, with this one.
+                    collection = collection.model_copy(
+                        update={
+                            "embedding_space_id": space.id,
+                            "embedding_provider": space.spec.provider,
+                            "embedding_model": space.spec.model,
+                        }
+                    )
 
             target_col_gen = (
                 collection_generation
@@ -376,7 +419,9 @@ class DistributedIngestionService:
             )
 
             fingerprint = self._compute_fingerprint(
-                collection=collection, collection_generation=target_col_gen
+                collection=collection,
+                collection_generation=target_col_gen,
+                extracted=extracted is not None,
             )
 
             existing = await uow.documents.get_by_source(tenant_id, collection_id, norm_source)
@@ -454,6 +499,7 @@ class DistributedIngestionService:
                     "embedding_provider": collection.embedding_provider,
                     "embedding_model": collection.embedding_model,
                     "vector_dimension": collection.vector_dimension,
+                    **({_SOURCE_KEY: source_metadata} if source_metadata else {}),
                 },
                 created_at=now,
             )
@@ -558,7 +604,9 @@ class DistributedIngestionService:
                 mig_dg = next_doc_gen + 1
                 mig_ver_id = uuid4()
                 mig_fp = self._compute_fingerprint(
-                    collection=mig_col_proxy, collection_generation=mig_target_cg
+                    collection=mig_col_proxy,
+                    collection_generation=mig_target_cg,
+                    extracted=extracted is not None,
                 )
                 await uow.versions.create(
                     DocumentVersionRecord(
@@ -578,6 +626,7 @@ class DistributedIngestionService:
                             "embedding_provider": mig_col_proxy.embedding_provider,
                             "embedding_model": mig_col_proxy.embedding_model,
                             "vector_dimension": mig_col_proxy.vector_dimension,
+                            **({_SOURCE_KEY: source_metadata} if source_metadata else {}),
                         },
                         created_at=now,
                     )
@@ -654,6 +703,123 @@ class DistributedIngestionService:
                 chunk_count=len(stored_chunks),
             )
 
+    async def ingest_file(
+        self,
+        *,
+        tenant_id: UUID,
+        collection_id: UUID,
+        canonical_source_path: str,
+        data: bytes,
+        file_name: str | None = None,
+        title: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        force: bool = False,
+        **options: Any,
+    ) -> DistributedIngestReceipt:
+        """Extract a file and ingest it with its pages, sections and tables.
+
+        An unchanged file is recognized by its hash and not even parsed again. ``options``
+        are those of :meth:`ingest_text_document`.
+
+        Raises:
+            DocumentExtractionError: the file cannot be read (see its subclasses).
+        """
+        if self._extractor is None:
+            raise ConfigurationError("Document extraction is not configured.")
+        source = {
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "extraction": self._extractor.fingerprint_payload(),
+        }
+        if not force:
+            unchanged = await self._unchanged_file(
+                tenant_id,
+                collection_id,
+                canonical_source_path.strip(),
+                source,
+                title,
+                options.get("correlation_id"),
+            )
+            if unchanged is not None:
+                return unchanged
+        name = file_name or canonical_source_path
+        extracted = await self._extractor.extract(name, data)
+        report = extracted.report
+        info: dict[str, Any] = {
+            "format": report.format,
+            "file_bytes": len(data),
+            "pages": report.pages,
+            "tables": report.tables,
+            "ocr_pages": len(report.ocr_pages),
+            "pages_without_text": len(report.pages_without_text),
+            "properties": extracted.properties,
+        }
+        return await self.ingest_text_document(
+            tenant_id=tenant_id,
+            collection_id=collection_id,
+            canonical_source_path=canonical_source_path,
+            content=extracted.text,
+            title=title or extracted.title or Path(name).name,
+            mime_type=detect_format(name, data),
+            metadata={
+                **(metadata or {}),
+                "extraction": {k: v for k, v in info.items() if v is not None},
+                **document_date(extracted.properties),
+            },
+            force=force,
+            extracted=extracted,
+            source_metadata=source,
+            **options,
+        )
+
+    async def _unchanged_file(
+        self,
+        tenant_id: UUID,
+        collection_id: UUID,
+        source_path: str,
+        source: dict[str, Any],
+        title: str | None,
+        correlation_id: UUID | None,
+    ) -> DistributedIngestReceipt | None:
+        """Receipt for a file whose current version came from the same bytes and settings."""
+        async with self._uow_factory() as uow:
+            collection = await get_collection(
+                uow.session, tenant_id=tenant_id, collection_id=collection_id
+            )
+            document = await uow.documents.get_by_source(tenant_id, collection_id, source_path)
+            if (
+                collection is None
+                or document is None
+                or document.deleted_at is not None
+                or document.current_version_id is None
+                or document.status != DocumentLifecycleStatus.ACTIVE
+                or (title and title.strip() != document.title)
+            ):
+                return None
+            version = await uow.versions.get_by_id(tenant_id, document.current_version_id)
+            if (
+                version is None
+                or version.collection_generation != collection.active_generation
+                or version.metadata.get(_SOURCE_KEY) != source
+                or version.indexing_fingerprint
+                != self._compute_fingerprint(
+                    collection=collection,
+                    collection_generation=collection.active_generation,
+                    extracted=True,
+                )
+            ):
+                return None
+            return DistributedIngestReceipt(
+                job_id=None,
+                document_id=document.id,
+                version_id=version.id,
+                collection_generation=version.collection_generation,
+                document_generation=document.active_generation,
+                event_id=None,
+                correlation_id=correlation_id or new_correlation_id(),
+                status="skipped",
+                chunk_count=version.chunk_count,
+            )
+
     async def ingest_path(
         self,
         path: str | Path,
@@ -668,15 +834,47 @@ class DistributedIngestionService:
         embedding_provider_name: str = "deterministic",
         embedding_model: str = "deterministic-64",
         vector_dimension: int = 64,
+        on_failure: Callable[[Path, str], None] | None = None,
     ) -> list[DistributedIngestReceipt]:
-        """Discover local files and enqueue each into PostgreSQL + outbox cleanly."""
-        files = discover_documents(path, supported_extensions=set(self._loaders.keys()))
+        """Discover local files and enqueue each into PostgreSQL + outbox cleanly.
+
+        A file that cannot be extracted is reported to ``on_failure`` and skipped; without
+        it the error is raised.
+        """
+        extensions = set(self._loaders)
+        if self._extractor is not None:
+            extensions |= set(EXTENSIONS)
+        files = discover_documents(path, supported_extensions=extensions)
         receipts: list[DistributedIngestReceipt] = []
-        base_corr = correlation_id or uuid4()
+        base_corr = correlation_id or new_correlation_id()
 
         for fpath in files:
             loader = self._loaders.get(fpath.suffix.lower())
             if loader is None:
+                try:
+                    receipt = await self.ingest_file(
+                        tenant_id=tenant_id,
+                        collection_id=collection_id,
+                        canonical_source_path=canonicalize_source_path(fpath),
+                        data=await asyncio.to_thread(fpath.read_bytes),
+                        file_name=fpath.name,
+                        correlation_id=base_corr,
+                        force=force,
+                        auto_provision=auto_provision,
+                        tenant_slug=tenant_slug,
+                        collection_name=collection_name,
+                        embedding_provider_name=embedding_provider_name,
+                        embedding_model=embedding_model,
+                        vector_dimension=vector_dimension,
+                    )
+                except (DocumentExtractionError, OSError) as exc:
+                    # One unreadable file must not keep the rest of a directory out.
+                    logger.error("Skipped file=%s: %s", fpath.name, exc)
+                    if on_failure is None:
+                        raise
+                    on_failure(fpath, str(exc))
+                    continue
+                receipts.append(receipt)
                 continue
             loaded = await loader.load(fpath)
             canon = canonicalize_source_path(fpath)
@@ -709,7 +907,7 @@ class DistributedIngestionService:
         correlation_id: UUID | None = None,
     ) -> DistributedIngestReceipt:
         """Tombstone document and append delete_document outbox event atomically."""
-        corr_id = correlation_id or uuid4()
+        corr_id = correlation_id or new_correlation_id()
         now = datetime.now(UTC)
 
         async with self._uow_factory() as uow:
@@ -925,7 +1123,7 @@ class DistributedIngestionService:
         every live-epoch version that exists is visible to the copy below and every later
         ingestion observes status='migrating' and dual-stages.
         """
-        corr_id = correlation_id or uuid4()
+        corr_id = correlation_id or new_correlation_id()
         col = collection
         tenant_id = col.tenant_id
         collection_id = col.id
@@ -1015,6 +1213,7 @@ class DistributedIngestionService:
                 }
             ),
             collection_generation=target_cg,
+            extracted=_SOURCE_KEY in active_ver.metadata,
         )
         await uow.versions.create(
             DocumentVersionRecord(
@@ -1034,6 +1233,7 @@ class DistributedIngestionService:
                     "embedding_provider": target_embedding_provider,
                     "embedding_model": target_embedding_model,
                     "vector_dimension": target_vector_dimension,
+                    **{k: v for k, v in active_ver.metadata.items() if k == _SOURCE_KEY},
                 },
                 created_at=now,
             )
@@ -1105,7 +1305,7 @@ class DistributedIngestionService:
         correlation_id: UUID | None = None,
     ) -> bool:
         """Promote collection active_generation and emit cleanup event for prior epoch."""
-        corr_id = correlation_id or uuid4()
+        corr_id = correlation_id or new_correlation_id()
         now = datetime.now(UTC)
         async with self._uow_factory() as uow:
             # FOR UPDATE: no ingestion can stage new versions while readiness is evaluated.

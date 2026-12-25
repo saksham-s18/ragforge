@@ -35,6 +35,7 @@ from ragforge.domain.enums import (
     OutboxEventStatus,
     SearchStrategy,
 )
+from ragforge.domain.layout import DocumentLayout
 
 
 class Document(BaseModel):
@@ -45,6 +46,8 @@ class Document(BaseModel):
     source_type: MimeType
     content_hash: str
     raw_content: str | None = None
+    # Structure of ``raw_content``, known for documents extracted from files.
+    layout: DocumentLayout | None = None
     file_path: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     status: DocumentStatus = DocumentStatus.PENDING

@@ -104,6 +104,9 @@ class PipelineMetrics:
     embedding_latency: LatencySummary = field(default_factory=LatencySummary)
     qdrant_upsert_latency: LatencySummary = field(default_factory=LatencySummary)
     rerank_latency: LatencySummary = field(default_factory=LatencySummary)
+    extraction_latency: LatencySummary = field(default_factory=LatencySummary)
+    # Files by outcome: "ok" or the kind of the error.
+    extractions_total: dict[str, int] = field(default_factory=dict)
     # Authentication outcomes. Deliberately unlabelled by tenant or key: global metrics
     # must not reveal which tenants exist or how active they are.
     api_auth_success_total: int = 0
@@ -148,6 +151,11 @@ class PipelineMetrics:
         with self._lock:
             self.rerank_latency.observe(seconds)
             self.rerank_failures_total += failure is not None
+
+    def observe_extraction(self, seconds: float, outcome: str) -> None:
+        with self._lock:
+            self.extraction_latency.observe(seconds)
+            self.extractions_total[outcome] = self.extractions_total.get(outcome, 0) + 1
 
     def record_transport_unavailable(self, released: int) -> None:
         with self._lock:
@@ -243,6 +251,8 @@ class PipelineMetrics:
                 "embedding_latency": self.embedding_latency.to_dict(),
                 "qdrant_upsert_latency": self.qdrant_upsert_latency.to_dict(),
                 "rerank_latency": self.rerank_latency.to_dict(),
+                "extraction_latency": self.extraction_latency.to_dict(),
+                "extractions_total": dict(self.extractions_total),
                 "api_auth_success_total": self.api_auth_success_total,
                 "api_auth_static_key_total": self.api_auth_static_key_total,
                 "api_auth_failures_total": dict(self.api_auth_failures_total),

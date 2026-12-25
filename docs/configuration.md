@@ -107,6 +107,16 @@ are the development defaults.
 | `RAGFORGE_MAX_DOCUMENT_CHARS` | `2000000` | Largest document content accepted by POST /ingest, in characters |
 | `RAGFORGE_MAX_METADATA_BYTES` | `16384` | Largest document metadata object, as serialized JSON bytes |
 | `RAGFORGE_MAX_QUESTION_CHARS` | `4000` | Longest question accepted by POST /query, in characters |
+| `RAGFORGE_EXTRACTION_MAX_FILE_BYTES` | `10485760` | Largest file that is extracted; uploads are also bound by max_request_body_bytes |
+| `RAGFORGE_EXTRACTION_MAX_PAGES` | `500` | Most pages a PDF may have to be extracted |
+| `RAGFORGE_EXTRACTION_TIMEOUT_SECONDS` | `120.0` | Longest extraction of one file (a dense PDF takes about 0.5 s per page); then the process is ended and the file refused |
+| `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` | `1024` | Memory one extraction process may allocate (enforced on Linux) |
+| `RAGFORGE_EXTRACTION_MAX_CONCURRENT` | `2` | Files one API process extracts at the same time |
+| `RAGFORGE_EXTRACTION_MAX_WAITING` | `8` | Files that may wait for extraction; further uploads get 503 |
+| `RAGFORGE_OCR_ENABLED` | `False` | Recognize text on scanned PDF pages (needs the 'ocr' extra; takes seconds per page) |
+| `RAGFORGE_OCR_MAX_PAGES` | `20` | Most pages recognized per document; others stay without text |
+| `RAGFORGE_STRUCTURE_CHUNK_CHARS` | `1200` | Largest chunk of an extracted file, in characters without the title and headings put in front. Changing it indexes files again when they are next ingested |
+| `RAGFORGE_STRUCTURE_CHUNK_OVERLAP` | `150` | Characters repeated where a long paragraph is divided |
 | `RAGFORGE_RATE_LIMIT_QUERY_PER_MINUTE` | `300` | Queries per tenant per minute, per API process |
 | `RAGFORGE_RATE_LIMIT_INGEST_PER_MINUTE` | `1200` | Ingest requests per tenant per minute, per API process |
 | `RAGFORGE_RATE_LIMIT_OTHER_PER_MINUTE` | `600` | Delete, job-status and replay requests per tenant per minute, per process |
