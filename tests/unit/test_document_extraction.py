@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from lxml import etree
 
+from ragforge.core.config import Settings
 from ragforge.domain.enums import MimeType
 from ragforge.domain.exceptions import (
     DocumentExtractionError,
@@ -22,6 +23,7 @@ from ragforge.domain.exceptions import (
 )
 from ragforge.domain.layout import BlockKind
 from ragforge.extraction import child, html, runner
+from ragforge.extraction import docx as docx_module
 from ragforge.extraction.formats import detect_format, extract
 from ragforge.extraction.lines import Line, reading_order
 from ragforge.extraction.model import (
@@ -31,9 +33,10 @@ from ragforge.extraction.model import (
     clean,
     normalize_table,
 )
-from ragforge.extraction.runner import SubprocessDocumentExtractor
+from ragforge.extraction.runner import SubprocessDocumentExtractor, build_extractor
 from tests.document_files import (
     HANDBOOK_HTML,
+    docx_with_empty_runs,
     handbook_docx,
     handbook_pdf,
     pdf,
@@ -417,6 +420,44 @@ def test_html_parser_without_memory_is_not_an_unreadable_file(
     assert failure(b"<!-- nothing else -->", MimeType.HTML) == "invalid"
 
 
+def test_docx_parser_without_memory_is_not_an_unreadable_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = handbook_docx()  # before its library is replaced
+
+    def fail(error: Exception) -> None:
+        def parse(*args: Any, **kwargs: Any) -> None:
+            raise error
+
+        monkeypatch.setattr(docx_module.docx, "Document", parse)
+
+    for error in (
+        MemoryError(),
+        etree.XMLSyntaxError("unknown error", etree.ErrorTypes.ERR_NO_MEMORY, 0, 0),
+    ):
+        fail(error)
+        with pytest.raises(MemoryError):
+            extract(data, MimeType.DOCX, LIMITS)
+    for error in (
+        KeyError("no such part"),
+        etree.XMLSyntaxError("unknown error", etree.ErrorTypes.ERR_INTERNAL_ERROR, 0, 0),
+    ):
+        fail(error)
+        assert failure(data, MimeType.DOCX) == "invalid"
+
+
+def test_malformed_docx_is_unreadable() -> None:
+    source = zipfile.ZipFile(io.BytesIO(handbook_docx()))
+    for damaged in (b"<w:document", b"", None):  # not closed, empty, missing
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            for name in source.namelist():
+                content = damaged if name == "word/document.xml" else source.read(name)
+                if content is not None:
+                    archive.writestr(name, content)
+        assert failure(output.getvalue(), MimeType.DOCX) == "invalid"
+
+
 def test_child_reports_missing_memory_without_needing_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -452,3 +493,21 @@ async def test_memory_limit_ends_an_extraction() -> None:
     assert (await small.extract("small.html", HANDBOOK_HTML)).title == "Acme FAQ"
     document = await SubprocessDocumentExtractor(LIMITS).extract("big.html", data)
     assert document.text == "first\n\nlast"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="kernel limits exist on POSIX only")
+async def test_memory_limit_ends_a_docx_extraction() -> None:
+    small = SubprocessDocumentExtractor(ExtractionLimits(max_memory_bytes=128 * 1024 * 1024))
+    production = build_extractor(Settings(_env_file=None))
+    assert production.limits.max_memory_bytes == 1024 * 1024 * 1024
+    data = docx_with_empty_runs(1_000_000)
+    # More than 1 GB when parsed, although the file and its unpacked size are allowed.
+    huge = docx_with_empty_runs(12_000_000)
+    for extractor, content in ((small, data), (production, huge)):
+        with pytest.raises(DocumentTooLargeError, match="needs too much memory") as caught:
+            await extractor.extract("big.docx", content)
+        assert caught.value.kind == "too_large"
+    # Only the memory was the reason: the small limit admits other files, and the production
+    # limit admits the file that the small one refused.
+    for extractor, content in ((small, handbook_docx()), (production, data)):
+        assert (await extractor.extract("a.docx", content)).title == "Acme Travel Policy"
