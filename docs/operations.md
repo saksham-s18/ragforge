@@ -22,10 +22,13 @@ What to keep in mind:
 curl -s http://127.0.0.1:8000/health/ready   # which dependency is unavailable
 compose ps                                   # restarts, health
 ops ops status                               # outbox, dead letters, unfinished and failed jobs
+ops ops diagnose                             # the same with causes and next steps
 compose logs --since 15m api publisher indexer
 ```
 
-Logs contain identifiers and error types, never document text, questions or keys.
+Logs contain identifiers and error types, never document text, questions or keys. Ask a user who
+reports a problem for the `X-Request-ID` of the response and search the logs for it.
+[usage.md](usage.md) explains who uses what, latency by stage and cost.
 
 ## Alerts
 
@@ -45,7 +48,9 @@ The access log and `ragforge_http_requests_total` show route and status.
 |---|---|---|
 | 401, 403 | key missing, wrong, expired, revoked, or lacking a scope | [authentication failures](#authentication-failures) |
 | 408, 413, 422 | request too slow, too large, or invalid | client |
+| 413, 415, 422 on `/ingest/files` | file too large, unsupported or damaged; the response says which | client ([limits](documents.md#limits)) |
 | 429 | a tenant reached its rate limit or quota | see `Retry-After`; raise the limit only if capacity allows |
+| 503 on `/ingest/files` | too many files are being extracted | client repeats; add API processes if it persists |
 | 502, 503 with an LLM message | provider refuses or is unavailable | check the provider's status, key, and whether it still serves the model |
 | 500 naming the LLM provider | its key is missing or rejected | renew the key |
 | 503 otherwise | PostgreSQL or Qdrant unavailable | sections below |

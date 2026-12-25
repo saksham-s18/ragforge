@@ -58,11 +58,11 @@ Grounded Answer + Application-Managed Source References
 
 5. **Grounded Prompt Construction (`PromptBuilder`)**:
    - Strict system instructions instructing the LLM to rely solely on provided context.
-   - Prevents prompt injection by treating retrieved document text strictly as evidence, never directives.
+   - Treats retrieved document text as evidence, never as directives, against prompt injection.
    - Explicit instructions to acknowledge uncertainty if context is insufficient.
 
 6. **Application-Managed Source / Citation Mapping**:
-   - **The LLM never generates citation IDs.**
+   - **The LLM never generates document or chunk IDs.** With prompt version 2 it cites the numbers of the documents it was given.
    - Provenance is maintained deterministically by RAGForge:
      - Document UUID
      - Chunk UUID
@@ -73,6 +73,28 @@ Grounded Answer + Application-Managed Source References
 
 7. **FastAPI Query Endpoint (`POST /api/v1/query`)**:
    - Production HTTP API endpoint accepting natural language questions and returning grounded answers with structured source references.
+
+## Files, Cited Answers and Usage (M2.3 – M2.5)
+
+- **[Files](docs/documents.md)**: upload PDF, DOCX, HTML, Markdown and text. Pages, headings and
+  tables are kept, chunks follow them, and unchanged files are skipped. Files are parsed in separate
+  processes with limits on size, pages, time and number. OCR is optional.
+- **[Cited answers](docs/documents.md#answers-with-citations)**: with `RAGFORGE_RAG_PROMPT_VERSION=2`,
+  answers cite document, page and section, say whether they are complete, and every sentence is
+  compared with the documents.
+- **[Usage](docs/usage.md)**: requests, latency, tokens and estimated cost per tenant and API key,
+  through the API, the command line and Prometheus. `ragforge ops diagnose` names problems and the
+  next step.
+- **[Measurements](docs/evaluation.md#real-documents)** on real government documents and with a real
+  language model, including what does not work well yet.
+
+```bash
+ragforge documents inspect report.pdf      # what would be stored, without storing it
+curl -X POST "http://localhost:8000/api/v1/ingest/files?source_path=report.pdf" \
+  -H "X-API-Key: $KEY" --data-binary @report.pdf
+```
+
+---
 
 ## Retrieval Evaluation (Stage 9)
 
@@ -343,7 +365,7 @@ uv run mypy
 
 - **No Hardcoded Secrets**: Real API keys are never embedded in code, committed to Git, or included in default settings. Secret fields (`GROQ_API_KEY`, `OPENAI_API_KEY`, `RAGFORGE_QDRANT_API_KEY`, `RAGFORGE_DATABASE_URL`) are modeled with Pydantic `SecretStr` and unwrapped only at external client constructors.
 - **Log & Error Sanitization**: LLM adapters and API domain error handlers sanitize all error messages and representations. Structured JSON logging captures tracebacks safely without leaking secrets.
-- **Evidence Isolation**: The grounded prompt builder enforces that retrieved document contents are treated strictly as reference data, preventing prompt injection attacks from overriding system guidelines.
+- **Evidence Isolation**: The grounded prompt builder enforces that retrieved document contents are treated strictly as reference data, which makes prompt injection harder but not impossible. [What holds regardless of the model](docs/documents.md#text-in-documents-is-data).
 
 ---
 
@@ -1380,8 +1402,9 @@ Groq shut down the former default `llama-3.3-70b-versatile` on 16 August 2026, a
 ends `gpt-4o-mini` on 14 January 2027. The defaults are now `openai/gpt-oss-120b` (Groq) and
 `gpt-6-luna` (OpenAI), the replacements that the providers name. A retired model now triggers
 the fallback instead of failing every query, and an empty completion (a reasoning model that
-used up its tokens) counts as a failure instead of an answer. The new models have not been
-called with a real key in this repository: the post-deployment smoke test does that.
+used up its tokens) counts as a failure instead of an answer. The Groq model has been
+[evaluated with real questions](docs/evaluation.md#real-answers). The OpenAI model has not: the
+configured key was rejected. The post-deployment smoke test shows which provider answered.
 
 ### Lexical ranking by word rarity
 
