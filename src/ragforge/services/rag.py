@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -83,6 +84,7 @@ class RAGGenerationService:
             metrics=metrics,
         )
         self._llm_router = llm_router
+        self._metrics = metrics
         self._prompt_builder = prompt_builder or PromptBuilder()
         self._default_top_k = default_top_k
         self._default_temperature = default_temperature
@@ -128,6 +130,7 @@ class RAGGenerationService:
         cleaned_question = question.strip()
         if not cleaned_question:
             raise ValueError("Question cannot be empty or whitespace.")
+        started = time.perf_counter()
 
         # 1. Retrieve candidates, rerank them if configured, keep the best
         selection = await self._context_selector.select(
@@ -139,7 +142,7 @@ class RAGGenerationService:
             search_strategy=search_strategy,
             tenant=tenant,
         )
-        return await self.answer_from_context(
+        response = await self.answer_from_context(
             cleaned_question,
             selection,
             top_k=top_k,
@@ -147,6 +150,15 @@ class RAGGenerationService:
             max_tokens=max_tokens,
             model=model,
         )
+        if self._metrics is not None:
+            self._metrics.observe_operation(
+                "answer",
+                time.perf_counter() - started,
+                # Prompt version 1 gives no status.
+                outcome=response.status.value if response.status is not None else "ok",
+                items=len(response.sources),
+            )
+        return response
 
     async def answer_from_context(
         self,

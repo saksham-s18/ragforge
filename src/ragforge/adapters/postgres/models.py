@@ -7,6 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     Computed,
     DateTime,
+    Double,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -28,6 +29,7 @@ from ragforge.domain.enums import (
     EmbeddingMigrationStatus,
     EmbeddingSpaceStatus,
 )
+from ragforge.domain.usage import LATENCY_BUCKETS
 
 NAMING_CONVENTION: dict[str, str] = {
     "ix": "ix_%(column_0_label)s",
@@ -594,6 +596,40 @@ class ApiCredentialEventORM(Base):
     details: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
+
+
+class UsageRollupORM(Base):
+    """Aggregated usage. No foreign keys: static API keys may name a tenant without a row."""
+
+    __tablename__ = "usage_rollups"
+    __table_args__ = (
+        CheckConstraint("granularity IN ('hour', 'day')", name="granularity_valid"),
+        CheckConstraint(
+            f"cardinality(latency_buckets) = {LATENCY_BUCKETS}", name="latency_buckets_length"
+        ),
+        Index("idx_usage_rollups_age", "granularity", "bucket_start"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    granularity: Mapped[str] = mapped_column(Text, primary_key=True)
+    bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    operation: Mapped[str] = mapped_column(Text, primary_key=True)
+    outcome: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("''"))
+    key_id: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("''"))
+    scope: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("''"))
+    provider: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("''"))
+    model: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("''"))
+    count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    latency_seconds: Mapped[float] = mapped_column(Double, nullable=False, server_default=text("0"))
+    latency_max_seconds: Mapped[float] = mapped_column(
+        Double, nullable=False, server_default=text("0")
+    )
+    latency_buckets: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), nullable=False)
+    items: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    cost_nano_usd: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    unpriced: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
 
 
 EMBEDDING_DISTANCE_VALUES = sorted(d.value for d in EmbeddingDistance)

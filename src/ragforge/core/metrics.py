@@ -9,6 +9,24 @@ from datetime import UTC, datetime
 from threading import Lock
 from typing import Any
 
+from ragforge.domain.usage import UsageCounters
+
+
+@dataclass(frozen=True)
+class OperationEvent:
+    """One finished operation. All texts come from fixed lists or the configuration."""
+
+    operation: str
+    outcome: str
+    seconds: float
+    provider: str = ""
+    model: str = ""
+    items: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    # None: the model has no known price.
+    cost_nano_usd: int | None = 0
+
 
 @dataclass
 class LatencySummary:
@@ -112,6 +130,14 @@ class PipelineMetrics:
     api_auth_success_total: int = 0
     api_auth_static_key_total: int = 0
     api_auth_failures_total: dict[str, int] = field(default_factory=dict)
+    # Usage statistics that could not be written, and counts given up for lack of memory.
+    usage_flush_failures_total: int = 0
+    usage_dropped_total: int = 0
+    # Aggregates of all tenants by (operation, outcome, provider, model).
+    _operations: dict[tuple[str, str, str, str], UsageCounters] = field(
+        default_factory=dict, repr=False
+    )
+    _usage_listener: Callable[[OperationEvent], None] | None = field(default=None, repr=False)
     _http: HttpRequestStats = field(default_factory=HttpRequestStats, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False, compare=False)
 
@@ -151,11 +177,63 @@ class PipelineMetrics:
         with self._lock:
             self.rerank_latency.observe(seconds)
             self.rerank_failures_total += failure is not None
+        self.observe_operation("rerank", seconds, outcome=failure or "ok")
+
+    def set_usage_listener(self, listener: Callable[[OperationEvent], None] | None) -> None:
+        """Also pass every observed operation on, to be counted per tenant."""
+        self._usage_listener = listener
+
+    def observe_operation(
+        self,
+        operation: str,
+        seconds: float,
+        *,
+        outcome: str = "ok",
+        provider: str = "",
+        model: str = "",
+        items: int = 0,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cost_nano_usd: int | None = 0,
+    ) -> None:
+        """Record a finished request or stage. Never raises: statistics must not break it."""
+        event = OperationEvent(
+            operation, outcome, seconds, provider, model, items, input_tokens, output_tokens,
+            cost_nano_usd,
+        )  # fmt: skip
+        with self._lock:
+            key = (operation, outcome, provider, model)
+            self._operations.setdefault(key, UsageCounters()).observe(
+                seconds,
+                items=items,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_nano_usd=cost_nano_usd,
+            )
+        if self._usage_listener is not None:
+            try:
+                self._usage_listener(event)
+            except Exception:
+                logging.getLogger(__name__).exception("Usage could not be counted")
+
+    def operations(self) -> dict[tuple[str, str, str, str], UsageCounters]:
+        """Consistent copy of the operation statistics of this process."""
+        with self._lock:
+            return copy.deepcopy(self._operations)
+
+    def inc_usage_flush_failures(self) -> None:
+        with self._lock:
+            self.usage_flush_failures_total += 1
+
+    def inc_usage_dropped(self, count: int = 1) -> None:
+        with self._lock:
+            self.usage_dropped_total += count
 
     def observe_extraction(self, seconds: float, outcome: str) -> None:
         with self._lock:
             self.extraction_latency.observe(seconds)
             self.extractions_total[outcome] = self.extractions_total.get(outcome, 0) + 1
+        self.observe_operation("extraction", seconds, outcome=outcome)
 
     def record_transport_unavailable(self, released: int) -> None:
         with self._lock:
@@ -253,6 +331,8 @@ class PipelineMetrics:
                 "rerank_latency": self.rerank_latency.to_dict(),
                 "extraction_latency": self.extraction_latency.to_dict(),
                 "extractions_total": dict(self.extractions_total),
+                "usage_flush_failures_total": self.usage_flush_failures_total,
+                "usage_dropped_total": self.usage_dropped_total,
                 "api_auth_success_total": self.api_auth_success_total,
                 "api_auth_static_key_total": self.api_auth_static_key_total,
                 "api_auth_failures_total": dict(self.api_auth_failures_total),

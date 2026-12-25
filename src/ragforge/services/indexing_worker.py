@@ -14,6 +14,7 @@ from ragforge.adapters.postgres import (
 )
 from ragforge.adapters.postgres.unit_of_work import PostgresUnitOfWork
 from ragforge.adapters.vector_stores.qdrant import QdrantVectorStore
+from ragforge.core.context import OperationContext, operation_context
 from ragforge.core.heartbeat import HeartbeatFile
 from ragforge.core.metrics import MetricsSnapshotLogger, PipelineMetrics
 from ragforge.domain.enums import (
@@ -216,7 +217,11 @@ class DistributedIndexingWorker:
                 await self._consumer.rewind_uncommitted()
                 break
             self._heartbeat.beat()
-            await self._process_with_retries(consumed)
+            env = consumed.envelope
+            # Logs and usage of the work belong to the tenant and request that caused it.
+            context = OperationContext(str(env.correlation_id or env.event_id), env.tenant_id)
+            with operation_context(context):
+                await self._process_with_retries(consumed)
             await self._consumer.commit([consumed])
             handled += 1
         return handled
@@ -233,17 +238,20 @@ class DistributedIndexingWorker:
             attempt += 1
             start_t = self._metrics.monotonic()
             try:
-                await self._handle_envelope(env)
+                indexed = await self._handle_envelope(env)
                 self._metrics.observe_processing_latency(self._metrics.monotonic() - start_t)
+                self._observe(start_t, "skipped" if indexed is None else "ok", indexed or 0)
                 self._metrics.inc_consumed()
                 return
             except NonRetryableEventError as exc:
                 await self._dead_letter(env, error=str(exc))
+                self._observe(start_t, "dead_letter")
                 return
             except asyncio.CancelledError:
                 raise
             except DEPENDENCY_UNAVAILABLE_ERRORS as exc:
                 self._metrics.inc_retries()
+                self._observe(start_t, "unavailable")
                 logger.warning(
                     "Dependency unavailable while processing event=%s correlation_id=%s; "
                     "leaving it uncommitted for redelivery: %s",
@@ -264,13 +272,20 @@ class DistributedIndexingWorker:
                 )
                 if attempt >= self._max_retries:
                     await self._dead_letter(env, error=f"{type(exc).__name__}: {exc}")
+                    self._observe(start_t, "dead_letter")
                     return
+                self._observe(start_t, "retry")
                 delay = compute_backoff_seconds(
                     attempt,
                     base_seconds=self._retry_base_seconds,
                     max_seconds=self._retry_max_seconds,
                 )
                 await asyncio.sleep(delay)
+
+    def _observe(self, started: float, outcome: str, chunks: int = 0) -> None:
+        self._metrics.observe_operation(
+            "indexing", self._metrics.monotonic() - started, outcome=outcome, items=chunks
+        )
 
     async def _dead_letter(self, env: EventEnvelope, *, error: str) -> None:
         """Durably record a terminal failure before its offset may be committed.
@@ -380,18 +395,18 @@ class DistributedIndexingWorker:
         except Exception as exc:
             logger.warning("Could not mark job failed for event=%s: %s", env.event_id, exc)
 
-    async def _handle_envelope(self, env: EventEnvelope) -> None:
+    async def _handle_envelope(self, env: EventEnvelope) -> int | None:
+        """Apply an event. Returns the chunks indexed, or None if it was outdated."""
         if env.event_type == OutboxEventType.DELETE_DOCUMENT.value:
             await self._handle_delete_document(env)
-            return
+            return 0
 
         if env.event_type == OutboxEventType.DELETE_STALE_GENERATION.value:
             await self._handle_delete_stale_collection_generation(env)
-            return
+            return 0
 
         if env.event_type == OutboxEventType.UPSERT_VERSION_CHUNKS.value:
-            await self._handle_upsert_version_chunks(env)
-            return
+            return await self._handle_upsert_version_chunks(env)
 
         raise NonRetryableEventError(f"Unsupported event_type '{env.event_type}'.")
 
@@ -460,7 +475,7 @@ class DistributedIndexingWorker:
             active_collection_generation=col.active_generation,
         )
 
-    async def _handle_upsert_version_chunks(self, env: EventEnvelope) -> None:
+    async def _handle_upsert_version_chunks(self, env: EventEnvelope) -> int | None:
         raw_version_id = env.payload.get("version_id")
         if not raw_version_id:
             raise NonRetryableEventError("Missing 'version_id' in upsert_version_chunks payload.")
@@ -492,7 +507,7 @@ class DistributedIndexingWorker:
             await self._complete_linked_job(
                 env, stats={"skipped": "collection_missing_or_deleting"}
             )
-            return
+            return None
         if (
             doc is None
             or doc.deleted_at is not None
@@ -508,7 +523,7 @@ class DistributedIndexingWorker:
                 env.aggregate_id,
             )
             await self._complete_linked_job(env, stats={"skipped": "document_deleted_or_missing"})
-            return
+            return None
         if version is None or version.document_id != doc.id:
             logger.info(
                 "Skipping event=%s for missing/mismatched version=%s",
@@ -516,7 +531,7 @@ class DistributedIndexingWorker:
                 version_id,
             )
             await self._complete_linked_job(env, stats={"skipped": "version_missing"})
-            return
+            return None
         if self._is_retired_generation(col, env.collection_generation):
             logger.info(
                 "Skipping stale collection_generation event=%s (event_cg=%d < active_cg=%d)",
@@ -525,7 +540,7 @@ class DistributedIndexingWorker:
                 col.active_generation,
             )
             await self._complete_linked_job(env, stats={"skipped": "stale_collection_generation"})
-            return
+            return None
         if (
             env.collection_generation == col.active_generation
             and env.generation < doc.active_generation
@@ -537,7 +552,7 @@ class DistributedIndexingWorker:
                 doc.active_generation,
             )
             await self._complete_linked_job(env, stats={"skipped": "stale_document_generation"})
-            return
+            return None
         if version.status in (DocumentVersionStatus.SUPERSEDED, DocumentVersionStatus.FAILED):
             logger.info(
                 "Skipping event=%s for %s version=%s",
@@ -546,7 +561,7 @@ class DistributedIndexingWorker:
                 version_id,
             )
             await self._complete_linked_job(env, stats={"skipped": f"version_{version.status}"})
-            return
+            return None
 
         # Step 2: Generate embeddings OUTSIDE PostgreSQL transactions, with the provider
         # of the embedding space this generation is bound to.
@@ -558,7 +573,9 @@ class DistributedIndexingWorker:
             # A large document takes minutes on CPU: show that the worker is alive.
             self._heartbeat.beat()
             vectors += await provider.embed_texts(texts[start : start + _EMBEDDING_SLICE])
-        self._metrics.observe_embedding_latency(self._metrics.monotonic() - emb_start)
+        embedding_seconds = self._metrics.monotonic() - emb_start
+        self._metrics.observe_embedding_latency(embedding_seconds)
+        self._metrics.observe_operation("embedding", embedding_seconds, items=len(texts))
 
         if len(vectors) != len(chunks) or any(len(v) != store.dimension for v in vectors):
             # Deterministic misconfiguration: retrying cannot help, dead-letter it so it can
@@ -669,7 +686,7 @@ class DistributedIndexingWorker:
         if stale_self_superseded:
             # Clean up only our superseded points safely without touching active generation!
             await store.delete_point_ids(point_ids)
-            return
+            return None
 
         if (activated_live_epoch or env.collection_generation > 1) and env.generation > 1:
             await store.delete_stale_document_generations(
@@ -689,6 +706,7 @@ class DistributedIndexingWorker:
             len(point_ids),
             env.correlation_id,
         )
+        return len(point_ids)
 
     async def _complete_linked_job(self, env: EventEnvelope, *, stats: dict[str, Any]) -> None:
         now = datetime.now(UTC)

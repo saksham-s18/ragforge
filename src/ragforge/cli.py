@@ -37,6 +37,7 @@ from ragforge.adapters.loaders import ExtractedFileLoader
 from ragforge.adapters.postgres import (
     PostgresOperations,
     PostgresUnitOfWork,
+    PostgresUsageStore,
     create_postgres_engine,
     create_session_factory,
 )
@@ -60,6 +61,8 @@ from ragforge.cli_ops import register_parsers as register_ops_parsers
 from ragforge.cli_ops import run_ops_command
 from ragforge.cli_outbox import register_parser as register_outbox_parser
 from ragforge.cli_outbox import run_outbox_command
+from ragforge.cli_usage import register_parser as register_usage_parser
+from ragforge.cli_usage import run_usage_command
 from ragforge.core.config import (
     Settings,
     get_settings,
@@ -101,6 +104,7 @@ from ragforge.services.indexing_worker import DistributedIndexingWorker
 from ragforge.services.outbox_publisher import OutboxPublisher
 from ragforge.services.reconciliation import QdrantReconciliationService, ReconciliationReport
 from ragforge.services.retrieval import RetrievalService
+from ragforge.services.usage import UsageRecorder
 
 logger = logging.getLogger("ragforge.cli")
 
@@ -416,6 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_embeddings_parser(subparsers)
     register_outbox_parser(subparsers)
     register_ops_parsers(subparsers)
+    register_usage_parser(subparsers)
     register_documents_parsers(subparsers)
 
     # 'reconcile' subcommand
@@ -938,6 +943,11 @@ async def execute_indexing_worker(args: argparse.Namespace, settings: Settings) 
         on_malformed_record=_handle_malformed,
         security=security,
     )
+    usage = (
+        UsageRecorder.from_settings(settings, PostgresUsageStore(session_factory), metrics)
+        if settings.usage_tracking_enabled
+        else None
+    )
     worker = DistributedIndexingWorker(
         uow_factory=lambda: PostgresUnitOfWork(session_factory),
         consumer=consumer,
@@ -971,9 +981,13 @@ async def execute_indexing_worker(args: argparse.Namespace, settings: Settings) 
         stop_event = asyncio.Event()
         _install_stop_signal_handlers(asyncio.get_running_loop(), stop_event)
         await _verify_schema(session_factory)
+        if usage is not None:
+            usage.start(settings.usage_flush_seconds)
         await worker.run(stop_event=stop_event)
         return 0
     finally:
+        if usage is not None:
+            await usage.close()
         await _close_resources(vector_store, qdrant_client)
         await engine.dispose()
 
@@ -1421,6 +1435,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_ops_command(args)
         parser.print_help()
         return 0
+
+    if args.command == "usage":
+        return run_usage_command(args)
 
     if args.command == "evaluate":
         if getattr(args, "eval_target", None) == "retrieval":

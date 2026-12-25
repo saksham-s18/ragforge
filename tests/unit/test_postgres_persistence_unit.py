@@ -115,6 +115,7 @@ class TestPostgresMetadataAndMapping:
             "outbox_events",
             "api_credentials",
             "api_credential_events",
+            "usage_rollups",
             "embedding_spaces",
             "collection_generation_spaces",
             "embedding_migrations",
@@ -171,7 +172,8 @@ class TestPostgresMetadataAndMapping:
         cfg = Config(str(alembic_ini))
         script_dir = ScriptDirectory.from_config(cfg)
         heads = script_dir.get_heads()
-        assert heads == ["20261223_0008"]
+        assert heads == ["20261225_0009"]
+        assert script_dir.get_revision("20261225_0009").down_revision == "20261223_0008"
         assert script_dir.get_revision("20261223_0008").down_revision == "20261222_0007"
         assert script_dir.get_revision("20261222_0007").down_revision == "20261221_0006"
         assert script_dir.get_revision("20261221_0006").down_revision == "20261221_0005"

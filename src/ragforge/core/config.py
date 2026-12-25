@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ragforge.core.pricing import LLMPrice
 from ragforge.domain.enums import SearchStrategy
 from ragforge.domain.exceptions import ConfigurationError, VectorDimensionMismatchError
 from ragforge.ports.embeddings import BaseEmbeddingProvider
@@ -165,6 +166,37 @@ class Settings(BaseSettings):
     llm_fallback_model: str = Field(
         default="gpt-6-luna",
         description="Fallback LLM model identifier",
+    )
+    llm_prices: dict[str, LLMPrice] = Field(
+        default_factory=lambda: {
+            "groq/openai/gpt-oss-120b": LLMPrice(input=0.33, output=0.71),
+            "groq/openai/gpt-oss-20b": LLMPrice(input=0.17, output=0.36),
+            "openai/gpt-6-luna": LLMPrice(input=0.10, output=0.50),
+        },
+        description=(
+            'US dollars per million tokens as JSON, {"provider/model": {"input": 0.1, '
+            '"output": 0.5}}, for cost estimates. The defaults are the providers\' list prices '
+            "of 2026-12-25; calls to a model without a price are counted separately"
+        ),
+    )
+    usage_tracking_enabled: bool = Field(
+        default=True,
+        description=(
+            "Count requests, tokens and estimated cost per tenant and API key in PostgreSQL "
+            "(hourly sums, no questions or contents). Without a database only the metrics exist"
+        ),
+    )
+    usage_flush_seconds: float = Field(
+        default=15.0,
+        ge=1.0,
+        le=600.0,
+        description="How often a process adds its counts to PostgreSQL; a crash loses this much",
+    )
+    usage_hourly_retention_days: int = Field(
+        default=30, ge=1, le=366, description="Days with hourly statistics; older ones are daily"
+    )
+    usage_daily_retention_days: int = Field(
+        default=400, ge=1, le=3660, description="Days after which usage statistics are deleted"
     )
     llm_temperature: float = Field(
         default=0.0,

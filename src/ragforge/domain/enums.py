@@ -112,6 +112,7 @@ class ApiScope(StrEnum):
     DELETE = "delete"
     JOBS_READ = "jobs:read"
     JOBS_REPLAY = "jobs:replay"
+    USAGE_READ = "usage:read"
 
 
 class ApiCredentialStatus(StrEnum):

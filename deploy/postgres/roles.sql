@@ -12,8 +12,8 @@
 --   ragforge_migrator  owns the schema. Used by 'alembic upgrade' and the operator
 --                      commands that delete data ('ragforge ops purge').
 --   ragforge_app       used by the API and the workers. Reads and writes rows. Cannot
---                      create, alter, truncate or drop anything, delete rows, or change
---                      the credential audit trail.
+--                      create, alter, truncate or drop anything, delete rows (except old
+--                      usage statistics), or change the credential audit trail.
 
 \set QUIET on
 
@@ -56,3 +56,7 @@ SELECT 'REVOKE INSERT, UPDATE ON alembic_version FROM ragforge_app'
  WHERE to_regclass('public.alembic_version') IS NOT NULL \gexec
 SELECT 'REVOKE UPDATE ON api_credential_events FROM ragforge_app'
  WHERE to_regclass('public.api_credential_events') IS NOT NULL \gexec
+
+-- Usage statistics are sums without a source: the API and the workers apply their retention.
+SELECT 'GRANT DELETE ON usage_rollups TO ragforge_app'
+ WHERE to_regclass('public.usage_rollups') IS NOT NULL \gexec

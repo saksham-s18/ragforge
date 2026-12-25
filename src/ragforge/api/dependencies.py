@@ -29,6 +29,7 @@ from ragforge.adapters.postgres import (
     PostgresOperations,
     PostgresTenantChunkAuthority,
     PostgresUnitOfWork,
+    PostgresUsageStore,
     create_postgres_engine,
     create_session_factory,
 )
@@ -42,6 +43,7 @@ from ragforge.core.config import (
     unwrap_secret,
 )
 from ragforge.core.metrics import PipelineMetrics
+from ragforge.core.pricing import LLMPrices
 from ragforge.domain.exceptions import (
     ConfigurationError,
     LLMConfigurationError,
@@ -59,6 +61,7 @@ from ragforge.ports.llm import BaseLLMProvider
 from ragforge.ports.reranker import BaseReranker
 from ragforge.ports.retrieval_authority import BaseTenantChunkAuthority
 from ragforge.ports.state import BaseIndexStateStore
+from ragforge.ports.usage import BaseUsageStore
 from ragforge.ports.vector_store import BaseVectorStore
 from ragforge.services.api_credentials import ApiCredentialService
 from ragforge.services.claim_verifier import LLMClaimVerifier
@@ -73,6 +76,7 @@ from ragforge.services.rag import RAGGenerationService
 from ragforge.services.reconciliation import QdrantReconciliationService
 from ragforge.services.retrieval import RetrievalService
 from ragforge.services.tenant_quota import TenantQuotaGuard, TenantQuotas
+from ragforge.services.usage import UsageRecorder
 
 logger = logging.getLogger(__name__)
 
@@ -556,6 +560,8 @@ def get_rag_service(
     llm_router = LLMRouter(
         primary_provider=primary_provider,
         fallback_provider=fallback_provider,
+        metrics=get_metrics(request) if request is not None else None,
+        prices=LLMPrices(app_settings.llm_prices),
     )
     service = RAGGenerationService(
         retrieval_service=retrieval_service,
@@ -779,6 +785,30 @@ def get_document_catalog(request: Request) -> BaseDocumentCatalog:
     return PostgresDocumentCatalog(request.app.state.postgres_resource.session_factory)
 
 
+def get_usage_store(request: Request) -> BaseUsageStore:
+    """Store of usage statistics.
+
+    Raises:
+        ConfigurationError: no database is configured.
+    """
+    get_uow_factory(request=request)  # creates the app-scoped engine on first use
+    return PostgresUsageStore(request.app.state.postgres_resource.session_factory)
+
+
+def start_usage_recorder(request: Request) -> UsageRecorder | None:
+    """Count the usage of this process in PostgreSQL, or None if that is off."""
+    settings = _resolve_settings(None, request)
+    if (
+        not settings.usage_tracking_enabled
+        or settings.database_url is None
+        or get_uow_factory in request.app.dependency_overrides  # test wiring without an engine
+    ):
+        return None
+    recorder = UsageRecorder.from_settings(settings, get_usage_store(request), get_metrics(request))
+    recorder.start(settings.usage_flush_seconds)
+    return recorder
+
+
 def get_distributed_ingestion_service(
     settings: Annotated[Settings | None, Depends(get_settings)] = None,
     request: Request = None,  # type: ignore[assignment]
@@ -883,6 +913,8 @@ __all__ = [
     "get_retrieval_service",
     "get_state_store",
     "get_uow_factory",
+    "get_usage_store",
     "get_vector_store",
     "reset_dependencies",
+    "start_usage_recorder",
 ]

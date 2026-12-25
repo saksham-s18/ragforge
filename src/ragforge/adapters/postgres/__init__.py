@@ -34,6 +34,7 @@ from ragforge.adapters.postgres.repositories import (
 from ragforge.adapters.postgres.retrieval import PostgresTenantChunkAuthority
 from ragforge.adapters.postgres.session import check_postgres_health, create_session_factory
 from ragforge.adapters.postgres.unit_of_work import PostgresUnitOfWork
+from ragforge.adapters.postgres.usage import PostgresUsageStore
 
 __all__ = [
     "PostgresApiCredentialRepository",
@@ -50,6 +51,7 @@ __all__ = [
     "PostgresPersistenceError",
     "PostgresTenantChunkAuthority",
     "PostgresUnitOfWork",
+    "PostgresUsageStore",
     "TenantUsage",
     "acquire_collection_provisioning_lock",
     "acquire_document_lock",

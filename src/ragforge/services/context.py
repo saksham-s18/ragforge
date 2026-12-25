@@ -56,7 +56,7 @@ class ContextSelector:
                 more results (default: what the request asks for, else 4 x top_k, min. 20).
             hybrid_candidate_k: Depth of each channel of hybrid retrieval.
             rerank_timeout_seconds: Longest wait for the reranker (default: unlimited).
-            metrics: Recorder of reranking latency and failures.
+            metrics: Recorder of the latency and outcome of retrieval and reranking.
         """
         self._retrieval_service = retrieval_service
         self._reranker = reranker
@@ -125,9 +125,18 @@ class ContextSelector:
         if tenant is not None:
             arguments["tenant"] = tenant
         started = time.perf_counter()
-        candidates = await self._retrieval_service.retrieve(**arguments)
-        retrieved = time.perf_counter()
-        retrieval_seconds = retrieved - started
+        outcome = "error"
+        candidates: list[RetrievedChunk] = []
+        try:
+            candidates = await self._retrieval_service.retrieve(**arguments)
+            outcome = "ok" if candidates else "empty"
+        finally:
+            retrieved = time.perf_counter()
+            retrieval_seconds = retrieved - started
+            if self._metrics is not None:
+                self._metrics.observe_operation(
+                    "retrieval", retrieval_seconds, outcome=outcome, items=len(candidates)
+                )
         if self._reranker is None or not candidates:
             return ContextSelection(
                 candidates[:top_k],

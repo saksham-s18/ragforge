@@ -79,6 +79,11 @@ are the development defaults.
 | `RAGFORGE_LLM_MODEL` | `openai/gpt-oss-120b` | Primary LLM model identifier |
 | `RAGFORGE_LLM_FALLBACK_PROVIDER` | `openai` | Optional fallback LLM provider identifier invoked on transient errors |
 | `RAGFORGE_LLM_FALLBACK_MODEL` | `gpt-6-luna` | Fallback LLM model identifier |
+| `RAGFORGE_LLM_PRICES` | `{"groq/openai/gpt-oss-120b": {"input": 0.33, "output": 0.71}, "groq/openai/gpt-oss-20b": {"input": 0.17, "output": 0.36}, "openai/gpt-6-luna": {"input": 0.1, "output": 0.5}}` | US dollars per million tokens as JSON, {"provider/model": {"input": 0.1, "output": 0.5}}, for cost estimates. The defaults are the providers' list prices of 2026-12-25; calls to a model without a price are counted separately |
+| `RAGFORGE_USAGE_TRACKING_ENABLED` | `True` | Count requests, tokens and estimated cost per tenant and API key in PostgreSQL (hourly sums, no questions or contents). Without a database only the metrics exist |
+| `RAGFORGE_USAGE_FLUSH_SECONDS` | `15.0` | How often a process adds its counts to PostgreSQL; a crash loses this much |
+| `RAGFORGE_USAGE_HOURLY_RETENTION_DAYS` | `30` | Days with hourly statistics; older ones are daily |
+| `RAGFORGE_USAGE_DAILY_RETENTION_DAYS` | `400` | Days after which usage statistics are deleted |
 | `RAGFORGE_LLM_TEMPERATURE` | `0.0` | Default sampling temperature for LLM generation |
 | `RAGFORGE_LLM_MAX_TOKENS` | `4096` | Default maximum token count for generated completions. Reasoning models spend part of it before the answer |
 | `RAGFORGE_RAG_PROMPT_VERSION` | `1` | Prompt for answers: 2 asks for inline citations and a status (answered, partial, conflicting, insufficient) and returns citations and checked claims; 1 is the plain prompt of earlier releases |

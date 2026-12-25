@@ -5,6 +5,7 @@ import sys
 from typing import Any
 
 from ragforge.core.config import Settings
+from ragforge.core.context import current_context
 
 # Defence in depth: no code path logs these on purpose, but exception texts from libraries
 # can quote a connection URL or a header.
@@ -41,6 +42,9 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": redact_secrets(record.getMessage()),
         }
+        context = current_context()
+        if context is not None:
+            payload["request_id"] = context.request_id
         if record.exc_info and record.exc_info[0] is not None:
             if not record.exc_text:
                 record.exc_text = self.formatException(record.exc_info)
