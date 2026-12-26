@@ -41,10 +41,14 @@ check() { # name, command...
     tail -n 15 <<<"$out" | sed 's/^/      /'
   fi
 }
+ended() { # its output, its exit code
+  cat "$1"
+  return "$2"
+}
 answered() { # name, process id, its output: how a command in the background ended
   local code=0 # "check" runs commands in a subshell, which cannot wait for this shell's jobs
   wait "$2" || code=$?
-  check "$1" sh -c 'cat "$1"; exit "$2"' sh "$3" "$code"
+  check "$1" ended "$3" "$code"
 }
 refused() { # expected message, command...: succeeds when the command fails that way
   local expected=$1 out
@@ -251,7 +255,12 @@ kills = events["oom_kill"]
 print(f"peak {peak} of {limit} MB, ended for memory: {kills}")
 assert kills == "0"'
 }
-temporary_files() { compose exec -T api sh -c 'ls -A /tmp; test -z "$(ls -A /tmp)"'; }
+temporary_files() { # none may be left
+  local found
+  found=$(compose exec -T api ls -A /tmp) || return 1
+  echo "$found"
+  test -z "$found"
+}
 
 service_memory() { # what the API process itself holds, also in swap, against its reserve
   compose exec -T api python -c '
