@@ -77,7 +77,7 @@ are the development defaults.
 | `OPENAI_API_KEY` | (unset) | OpenAI API key for fallback LLM generation |
 | `RAGFORGE_LLM_PROVIDER` | `groq` | Primary LLM provider identifier (e.g. groq, openai) |
 | `RAGFORGE_LLM_MODEL` | `openai/gpt-oss-120b` | Primary LLM model identifier |
-| `RAGFORGE_LLM_FALLBACK_PROVIDER` | `openai` | Optional fallback LLM provider identifier invoked on transient errors |
+| `RAGFORGE_LLM_FALLBACK_PROVIDER` | `openai` | Fallback LLM provider for transient errors of the primary one; without its API key there is no fallback |
 | `RAGFORGE_LLM_FALLBACK_MODEL` | `gpt-6-luna` | Fallback LLM model identifier |
 | `RAGFORGE_LLM_PRICES` | `{"groq/openai/gpt-oss-120b": {"input": 0.33, "output": 0.71}, "groq/openai/gpt-oss-20b": {"input": 0.17, "output": 0.36}, "openai/gpt-6-luna": {"input": 0.1, "output": 0.5}}` | US dollars per million tokens as JSON, {"provider/model": {"input": 0.1, "output": 0.5}}, for cost estimates. The defaults are the providers' list prices of 2026-12-25; calls to a model without a price are counted separately |
 | `RAGFORGE_USAGE_TRACKING_ENABLED` | `True` | Count requests, tokens and estimated cost per tenant and API key in PostgreSQL (hourly sums, no questions or contents). Without a database only the metrics exist |
@@ -115,11 +115,16 @@ are the development defaults.
 | `RAGFORGE_MAX_DOCUMENT_CHARS` | `2000000` | Largest document content accepted by POST /ingest, in characters |
 | `RAGFORGE_MAX_METADATA_BYTES` | `16384` | Largest document metadata object, as serialized JSON bytes |
 | `RAGFORGE_MAX_QUESTION_CHARS` | `4000` | Longest question accepted by POST /query, in characters |
+| `RAGFORGE_UPLOADS_ENABLED` | `True` | Accept files (POST /ingest/files and /documents/preview). When false they get 503; questions, answers and JSON text ingestion go on |
 | `RAGFORGE_EXTRACTION_MAX_FILE_BYTES` | `10485760` | Largest file that is extracted; uploads are also bound by max_request_body_bytes |
 | `RAGFORGE_EXTRACTION_MAX_PAGES` | `500` | Most pages a PDF may have to be extracted |
 | `RAGFORGE_EXTRACTION_TIMEOUT_SECONDS` | `120.0` | Longest extraction of one file (a dense PDF takes about 0.5 s per page); then the process is ended and the file refused |
-| `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` | `1024` | Memory one extraction process may allocate (enforced on Linux) |
-| `RAGFORGE_EXTRACTION_MAX_CONCURRENT` | `2` | Files one API process extracts at the same time |
+| `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` | `192` | Memory one extraction process may allocate (enforced on Linux). Reports of 130 pages need up to 128; OCR needs about 1024 |
+| `RAGFORGE_EXTRACTION_RESERVED_MEMORY_MB` | `640` | Memory of the container kept for the service itself (embedding model, requests, uploads). Extractions share the rest: if it is too small, fewer run at once than configured |
+| `RAGFORGE_EXTRACTION_MAX_BLOCKS` | `50000` | Most paragraphs, headings, lists and tables one file may have; each costs the API about 1 KB of memory |
+| `RAGFORGE_EXTRACTION_MAX_CONCURRENT` | `2` | Files one API process extracts at the same time. One tenant never takes all of several places |
+| `RAGFORGE_EXTRACTION_MAX_PER_TENANT` | `4` | Files of one tenant that are extracted or wait, per API process; further uploads of that tenant get 429 |
+| `RAGFORGE_EXTRACTION_QUEUE_TIMEOUT_SECONDS` | `30.0` | Longest wait of a file for its extraction to begin; then the upload gets 503 |
 | `RAGFORGE_EXTRACTION_MAX_WAITING` | `8` | Files that may wait for extraction; further uploads get 503 |
 | `RAGFORGE_OCR_ENABLED` | `False` | Recognize text on scanned PDF pages (needs the 'ocr' extra; takes seconds per page) |
 | `RAGFORGE_OCR_MAX_PAGES` | `20` | Most pages recognized per document; others stay without text |

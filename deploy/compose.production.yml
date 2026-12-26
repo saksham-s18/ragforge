@@ -76,6 +76,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    # The service and its file extractions together: docs/documents.md, section Memory.
     mem_limit: ${RAGFORGE_API_MEMORY:-1g}
     cpus: ${RAGFORGE_API_CPUS:-2}
 

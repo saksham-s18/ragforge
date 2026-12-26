@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Callable
 from typing import Annotated, Any, cast
@@ -36,6 +37,7 @@ from ragforge.adapters.postgres import (
 from ragforge.adapters.rerankers import DeterministicReranker
 from ragforge.adapters.state import JsonFileIndexStateStore
 from ragforge.adapters.vector_stores import QdrantVectorStore
+from ragforge.adapters.vector_stores.qdrant import CONNECTION_LIMITS
 from ragforge.core.config import (
     Settings,
     get_settings,
@@ -358,6 +360,12 @@ def get_fallback_llm_provider(
             f"Unsupported fallback LLM provider '{app_settings.llm_fallback_provider}'.",
             provider=app_settings.llm_fallback_provider,
         )
+    if fallback_name and provider is None:
+        logger.warning(
+            "There is no fallback LLM provider: %s_API_KEY is not set. Provide it, or set "
+            "RAGFORGE_LLM_FALLBACK_PROVIDER to an empty value.",
+            fallback_name.upper(),
+        )
 
     if request is not None:
         request.app.state.fallback_llm_provider = provider
@@ -432,6 +440,7 @@ def get_embedding_space_registry(
             url=app_settings.qdrant_url,
             api_key=unwrap_secret(app_settings.qdrant_api_key),
             check_compatibility=False,
+            limits=CONNECTION_LIMITS,
             timeout=app_settings.qdrant_timeout_seconds,
         ),
         provider_options=EmbeddingProviderOptions(
@@ -753,6 +762,9 @@ def get_api_credential_service(
     return service
 
 
+_extractor_creation = threading.Lock()
+
+
 def get_document_extractor(
     settings: Annotated[Settings | None, Depends(get_settings)] = None,
     request: Request = None,  # type: ignore[assignment]
@@ -763,16 +775,16 @@ def get_document_extractor(
             BaseDocumentExtractor, request.app.dependency_overrides[get_document_extractor]()
         )
     app_settings = _resolve_settings(settings, request)
-    if request is not None:
-        cached = getattr(request.app.state, "document_extractor", None)
-        if cached is not None:
-            return cast(BaseDocumentExtractor, cached)
-    extractor = build_extractor(
-        app_settings, metrics=get_metrics(request) if request is not None else None
-    )
-    if request is not None:
-        request.app.state.document_extractor = extractor
-    return extractor
+    if request is None:
+        return build_extractor(app_settings)
+    # Requests get here in parallel threads. Two extractors would each allow the whole limit.
+    with _extractor_creation:
+        extractor = getattr(request.app.state, "document_extractor", None)
+        if extractor is None:
+            extractor = build_extractor(app_settings, metrics=get_metrics(request))
+            request.app.state.document_extractor = extractor
+            _register_closable(request, extractor)
+    return cast(BaseDocumentExtractor, extractor)
 
 
 def get_document_catalog(request: Request) -> BaseDocumentCatalog:

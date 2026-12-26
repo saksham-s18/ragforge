@@ -389,7 +389,7 @@ def extract_pdf(
     removed = remove_page_furniture(pages)
     body, font = body_style(pages)
     sizes = heading_sizes(pages, body)
-    builder = LayoutBuilder(limits.max_chars)
+    builder = LayoutBuilder(limits)
     items: list[tuple[int, str]] = []
     blocks = [page_blocks(page, body, font, sizes, outline) for page in pages]
     for earlier, later in zip(blocks, blocks[1:], strict=False):

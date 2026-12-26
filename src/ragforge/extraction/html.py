@@ -204,7 +204,7 @@ def extract_html(data: bytes, limits: ExtractionLimits) -> ExtractedDocument:
         raise ExtractionFailure("invalid", "The file is not a readable HTML document.") from exc
     title = root.findtext(".//title")
     body = root.find("body")
-    builder = LayoutBuilder(limits.max_chars)
+    builder = LayoutBuilder(limits)
     if body is not None:
         walker = _Walker(builder)
         walker.walk(_main_content(body))

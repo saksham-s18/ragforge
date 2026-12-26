@@ -218,6 +218,7 @@ async def test_readiness_ok_when_dependencies_answer() -> None:
         "status": "ready",
         "service": "ragforge",
         "checks": {"postgres": "not_configured", "qdrant": "ok"},
+        "features": {"uploads": "enabled", "llm_fallback": body["features"]["llm_fallback"]},
     }
 
 

@@ -28,6 +28,7 @@ from ragforge.adapters.postgres import (
     create_postgres_engine,
     create_session_factory,
 )
+from ragforge.adapters.vector_stores.qdrant import CONNECTION_LIMITS
 from ragforge.core.config import Settings, get_settings, unwrap_secret
 from ragforge.core.logging import setup_logging
 from ragforge.domain.enums import EmbeddingDistance
@@ -308,6 +309,7 @@ async def execute_embeddings_command(
                 url=settings.qdrant_url,
                 api_key=unwrap_secret(settings.qdrant_api_key),
                 check_compatibility=False,
+                limits=CONNECTION_LIMITS,
                 timeout=settings.qdrant_timeout_seconds,
             ),
             provider_options=EmbeddingProviderOptions(

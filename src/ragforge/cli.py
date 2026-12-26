@@ -48,6 +48,7 @@ from ragforge.adapters.vector_stores import (
     InMemoryVectorStore,
     QdrantVectorStore,
 )
+from ragforge.adapters.vector_stores.qdrant import CONNECTION_LIMITS
 from ragforge.cli_api_keys import register_parser as register_api_keys_parser
 from ragforge.cli_api_keys import run_api_keys_command
 from ragforge.cli_documents import register_parsers as register_documents_parsers
@@ -571,6 +572,7 @@ async def execute_indexing(args: argparse.Namespace, settings: Settings) -> Inde
                 url=qdrant_url,
                 api_key=unwrap_secret(settings.qdrant_api_key),
                 check_compatibility=False,
+                limits=CONNECTION_LIMITS,
                 timeout=settings.qdrant_timeout_seconds,
             )
             store = QdrantVectorStore(
@@ -887,6 +889,7 @@ async def execute_indexing_worker(args: argparse.Namespace, settings: Settings) 
         url=qdrant_url,
         api_key=unwrap_secret(settings.qdrant_api_key),
         check_compatibility=False,
+        limits=CONNECTION_LIMITS,
         timeout=settings.qdrant_timeout_seconds,
     )
     vector_store = QdrantVectorStore(
@@ -1022,6 +1025,7 @@ async def execute_reconciliation(
         url=qdrant_url,
         api_key=unwrap_secret(settings.qdrant_api_key),
         check_compatibility=False,
+        limits=CONNECTION_LIMITS,
         timeout=settings.qdrant_timeout_seconds,
     )
     vector_store = QdrantVectorStore(
@@ -1186,6 +1190,7 @@ async def execute_retrieval_evaluation(
                 url=qdrant_url,
                 api_key=unwrap_secret(settings.qdrant_api_key),
                 check_compatibility=False,
+                limits=CONNECTION_LIMITS,
                 timeout=settings.qdrant_timeout_seconds,
             )
             store = QdrantVectorStore(

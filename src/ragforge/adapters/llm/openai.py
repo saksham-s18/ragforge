@@ -137,8 +137,9 @@ class OpenAILLMProvider(BaseLLMProvider):
                 self._without_temperature.add(effective_model)
                 del create_kwargs["temperature"]
                 completion = await self._client.chat.completions.create(**create_kwargs)
-        except openai.AuthenticationError as exc:
-            msg = self._sanitize(f"OpenAI authentication failed: {exc.message}")
+        except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
+            # Without the provider's words, which quote a part of the key.
+            msg = f"OpenAI authentication failed: OPENAI_API_KEY refused ({exc.status_code})."
             raise LLMAuthenticationError(msg, provider="openai") from exc
         except openai.RateLimitError as exc:
             msg = self._sanitize(f"OpenAI rate limit exceeded: {exc.message}")
@@ -171,16 +172,6 @@ class OpenAILLMProvider(BaseLLMProvider):
             msg = self._sanitize(f"Unexpected error executing OpenAI generation: {exc}")
             raise LLMError(msg, provider="openai") from exc
 
-        content = ""
-        if completion.choices and completion.choices[0].message:
-            content = completion.choices[0].message.content or ""
-        if not content.strip():
-            # Reasoning models can spend the whole token budget before the first word.
-            reason = completion.choices[0].finish_reason if completion.choices else None
-            raise LLMProviderUnavailableError(
-                f"OpenAI returned no text (finish_reason={reason}).", provider="openai"
-            )
-
         usage: LLMUsage | None = None
         if completion.usage:
             usage = LLMUsage(
@@ -188,6 +179,18 @@ class OpenAILLMProvider(BaseLLMProvider):
                 completion_tokens=completion.usage.completion_tokens or 0,
                 total_tokens=completion.usage.total_tokens or 0,
             )
+
+        content = ""
+        if completion.choices and completion.choices[0].message:
+            content = completion.choices[0].message.content or ""
+        if not content.strip():
+            # Reasoning models can spend the whole token budget before the first word.
+            reason = completion.choices[0].finish_reason if completion.choices else None
+            error = LLMProviderUnavailableError(
+                f"OpenAI returned no text (finish_reason={reason}).", provider="openai"
+            )
+            error.usage = usage
+            raise error
 
         model_name = (
             completion.model

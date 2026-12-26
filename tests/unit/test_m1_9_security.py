@@ -706,15 +706,21 @@ def test_config_check_never_prints_values(
 
 
 def test_disabled_limits_are_reported() -> None:
-    issues = production_config_issues(_settings(rate_limit_query_per_minute=0), "api")
+    issues = production_config_issues(
+        _settings(rate_limit_query_per_minute=0, llm_fallback_provider=""), "api"
+    )
     assert [i.setting for i in issues] == ["RAGFORGE_RATE_LIMIT_QUERY_PER_MINUTE"]
     assert issues[0].severity == "warning"
 
 
 def test_word_overlap_reranking_is_reported() -> None:
-    issues = production_config_issues(_settings(reranking_enabled=True), "api")
+    issues = production_config_issues(
+        _settings(reranking_enabled=True, llm_fallback_provider=""), "api"
+    )
     assert [(i.setting, i.severity) for i in issues] == [("RAGFORGE_RERANKER_PROVIDER", "warning")]
-    model = _settings(reranking_enabled=True, reranker_provider="cross_encoder")
+    model = _settings(
+        reranking_enabled=True, reranker_provider="cross_encoder", llm_fallback_provider=""
+    )
     assert production_config_issues(model, "api") == []
 
 
@@ -858,8 +864,13 @@ def test_application_never_fetches_caller_supplied_urls() -> None:
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
             found += [f"{path.name}: {n}" for n in names if n in forbidden]
-    # Reviewed: starts this interpreter with a fixed module, never a command from a request.
-    assert found == ["runner.py: subprocess"]
+    # Reviewed: starts this interpreter with a fixed module, never a command from a request;
+    # and connection limits for the Qdrant client, which send nothing themselves.
+    assert sorted(found) == ["qdrant.py: httpx", "runner.py: subprocess"]
+    qdrant = (root / "adapters" / "vector_stores" / "qdrant.py").read_text(encoding="utf-8")
+    assert [line for line in qdrant.splitlines() if "import" in line and "httpx" in line] == [
+        "from httpx import Limits"
+    ]
     source = (root / "extraction" / "runner.py").read_text(encoding="utf-8")
     assert source.count("subprocess.Popen(") == 1
     assert '[sys.executable, "-m", "ragforge.extraction.child"]' in source
@@ -873,7 +884,9 @@ async def test_announced_oversized_body_is_refused_without_reading_it() -> None:
         raise AssertionError("the application must not run")
 
     async def receive() -> Any:
-        raise AssertionError("the body must not be read")
+        # The rest is received only to throw it away, after the answer.
+        assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]
+        return {"type": "http.request", "body": b"x" * 11, "more_body": False}
 
     async def send(message: Any) -> None:
         sent.append(message)
@@ -1041,6 +1054,8 @@ async def test_anonymous_large_bodies_share_a_memory_budget() -> None:
 
     middleware = RequestBodyLimitMiddleware(app, max_bytes=len(megabyte), timeout_seconds=30)
 
+    refused: list[int] = []
+
     async def client(size: int, *, hold: bool) -> int:
         chunks = [{"type": "http.request", "body": megabyte[:size], "more_body": hold}]
         status = 0
@@ -1054,13 +1069,14 @@ async def test_anonymous_large_bodies_share_a_memory_budget() -> None:
         async def send(message: Any) -> None:
             nonlocal status
             status = message.get("status", status)
+            refused.extend([503] * (message.get("status") == 503))
 
         await middleware({"type": "http", "headers": []}, receive, send)
         return status
 
     held = [asyncio.create_task(client(len(megabyte), hold=True)) for _ in range(20)]
     await asyncio.sleep(0.05)
-    assert [task.result() for task in held if task.done()] == [503] * 12
+    assert refused == [503] * 12
     assert await client(10_000, hold=False) == 204
     release.set()
     assert sorted(await asyncio.gather(*held)) == [204] * 8 + [503] * 12

@@ -116,7 +116,12 @@ _LATENCY_FIELDS = (
     "extraction_latency",
 )
 # Counters by one label with a fixed set of values.
-_LABELLED = {"api_auth_failures_total": "reason", "extractions_total": "outcome"}
+_LABELLED = {
+    "api_auth_failures_total": "reason",
+    "extractions_total": "outcome",
+    "uploads_rejected_total": "reason",
+    "llm_fallback_total": "outcome",
+}
 
 
 def _escape(value: str) -> str:
@@ -136,11 +141,14 @@ def _render_operations(
     outcomes: dict[tuple[str, str], int] = {}
     latency: dict[str, UsageCounters] = {}
     models: dict[tuple[str, str], UsageCounters] = {}
+    calls: dict[tuple[str, str, str], int] = {}
     for (operation, outcome, provider, model), counters in sorted(operations.items()):
         outcomes[operation, outcome] = outcomes.get((operation, outcome), 0) + counters.count
         latency.setdefault(operation, UsageCounters()).add(counters)
         if model:
             models.setdefault((provider, model), UsageCounters()).add(counters)
+            call = (provider, model, outcome)
+            calls[call] = calls.get(call, 0) + counters.count
     name = "ragforge_operations_total"
     family(
         name,
@@ -148,6 +156,15 @@ def _render_operations(
         [
             _line(name, count, {"operation": operation, "outcome": outcome})
             for (operation, outcome), count in outcomes.items()
+        ],
+    )
+    name = "ragforge_model_calls_total"
+    family(
+        name,
+        "counter",
+        [
+            _line(name, count, {"provider": provider, "model": model, "outcome": outcome})
+            for (provider, model, outcome), count in calls.items()
         ],
     )
     name = "ragforge_operation_duration_seconds"

@@ -1,8 +1,10 @@
 import asyncio
+import contextvars
 import math
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,20 @@ def container_cpu_limit(cpu_max: Path = Path("/sys/fs/cgroup/cpu.max")) -> int |
 
 _load_lock = threading.Lock()
 
+# Inferences at once in this process; further ones wait. Each uses all the CPUs already, so
+# more are slower, and ONNX Runtime never returns the memory of the most there ever were.
+# Measured with 2 and with 8 CPUs: 2 at once are the fastest; 28 took twice the time and
+# 420 MB, more than the container of the API has to spare.
+MAX_CONCURRENT_INFERENCES = 2
+_inference = ThreadPoolExecutor(MAX_CONCURRENT_INFERENCES, thread_name_prefix="embedding")
+
+
+async def _infer[T](function: Callable[..., T], *args: Any) -> T:
+    """Run in a thread. Work whose caller gives up while it waits is never started."""
+    context = contextvars.copy_context()
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_inference, lambda: context.run(function, *args))
+
 
 @cache
 def _cached_model(model_name: str, cache_dir: str | None, threads: int | None) -> Any:
@@ -64,8 +80,8 @@ class FastEmbedProvider(BaseEmbeddingProvider):
 
     Generates dense vector embeddings using local, quantized ONNX transformer models
     such as 'BAAI/bge-small-en-v1.5' without requiring PyTorch, CUDA, or external API keys.
-    All embedding generation is offloaded to a worker thread via asyncio.to_thread to maintain
-    non-blocking asynchronous operation.
+    All embedding generation is offloaded to a few worker threads to maintain non-blocking
+    asynchronous operation.
     """
 
     def __init__(
@@ -196,7 +212,7 @@ class FastEmbedProvider(BaseEmbeddingProvider):
             return []
 
         text_list = list(texts)
-        return await asyncio.to_thread(self._embed_texts_sync, text_list)
+        return await _infer(self._embed_texts_sync, text_list)
 
     async def embed_query(self, query: str) -> list[float]:
         """Embed a single query string asynchronously.
@@ -211,4 +227,4 @@ class FastEmbedProvider(BaseEmbeddingProvider):
         if not clean_query:
             return [0.0] * self._dimension
 
-        return await asyncio.to_thread(self._embed_query_sync, clean_query)
+        return await _infer(self._embed_query_sync, clean_query)

@@ -65,7 +65,7 @@ from ragforge.extraction.formats import EXTENSIONS, detect_format
 from ragforge.extraction.model import ExtractedDocument
 from ragforge.ports.chunkers import BaseChunker
 from ragforge.ports.embeddings import BaseEmbeddingProvider
-from ragforge.ports.extraction import BaseDocumentExtractor
+from ragforge.ports.extraction import Abandoned, BaseDocumentExtractor
 from ragforge.ports.loaders import BaseDocumentLoader
 from ragforge.services.indexing import discover_documents
 
@@ -714,12 +714,14 @@ class DistributedIngestionService:
         title: str | None = None,
         metadata: dict[str, Any] | None = None,
         force: bool = False,
+        abandoned: Abandoned | None = None,
         **options: Any,
     ) -> DistributedIngestReceipt:
         """Extract a file and ingest it with its pages, sections and tables.
 
-        An unchanged file is recognized by its hash and not even parsed again. ``options``
-        are those of :meth:`ingest_text_document`.
+        An unchanged file is recognized by its hash and not even parsed again. When
+        ``abandoned`` returns before the file is extracted, nothing is stored. ``options`` are
+        those of :meth:`ingest_text_document`.
 
         Raises:
             DocumentExtractionError: the file cannot be read (see its subclasses).
@@ -742,7 +744,9 @@ class DistributedIngestionService:
             if unchanged is not None:
                 return unchanged
         name = file_name or canonical_source_path
-        extracted = await self._extractor.extract(name, data)
+        extracted = await self._extractor.extract(
+            name, data, tenant_id=tenant_id, abandoned=abandoned
+        )
         report = extracted.report
         info: dict[str, Any] = {
             "format": report.format,

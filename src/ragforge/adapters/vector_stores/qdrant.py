@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID, uuid5
 
+from httpx import Limits
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from qdrant_client.models import (
@@ -40,6 +41,11 @@ from ragforge.domain.models import (
 from ragforge.ports.vector_store import BaseVectorStore
 
 logger = logging.getLogger(__name__)
+
+# For every client. Qdrant closes a connection that was idle for 5 seconds, and httpx reuses it
+# for just as long: a request sent in that moment fails ("Server disconnected"; 1 of 750 when
+# timed for it), and the API answers 503. The other numbers are the defaults of httpx.
+CONNECTION_LIMITS = Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
 
 _IDENTITY_PAYLOAD_KEYS = (
     "tenant_id",
@@ -155,6 +161,7 @@ class QdrantVectorStore(BaseVectorStore):
                 url=self._url,
                 api_key=self._api_key,
                 check_compatibility=False,
+                limits=CONNECTION_LIMITS,
                 timeout=timeout,
             )
 

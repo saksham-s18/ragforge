@@ -36,6 +36,8 @@ from ragforge.domain.exceptions import (
 
 logger = logging.getLogger(__name__)
 
+CLIENT_CLOSED_REQUEST = 499
+
 _EXCEPTION_MAPPINGS: list[tuple[type[RAGForgeError], int, str]] = [
     (
         # Deliberately generic: never reveal whether the collection exists for another tenant.
@@ -163,8 +165,22 @@ _EXCEPTION_MAPPINGS: list[tuple[type[RAGForgeError], int, str]] = [
 _EXTRACTION_STATUS = {
     "unsupported": status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
     "too_large": status.HTTP_413_CONTENT_TOO_LARGE,
+    "memory": status.HTTP_413_CONTENT_TOO_LARGE,
+    "tenant_busy": status.HTTP_429_TOO_MANY_REQUESTS,
     "busy": status.HTTP_503_SERVICE_UNAVAILABLE,
+    "queue_timeout": status.HTTP_503_SERVICE_UNAVAILABLE,
+    "unavailable": status.HTTP_503_SERVICE_UNAVAILABLE,
+    # Nobody receives this one; it keeps the logs and metrics honest.
+    "cancelled": CLIENT_CLOSED_REQUEST,
 }
+# Seconds after which it makes sense to send a refused file again.
+_RETRY_AFTER = {"tenant_busy": 10, "busy": 10, "queue_timeout": 30, "unavailable": 60}
+
+
+def retry_headers(exc: RAGForgeError) -> dict[str, str]:
+    """``Retry-After`` for refusals that only lack of capacity caused."""
+    seconds = _RETRY_AFTER.get(exc.kind) if isinstance(exc, DocumentExtractionError) else None
+    return {} if seconds is None else {"Retry-After": str(seconds)}
 
 
 def map_domain_exception(exc: RAGForgeError) -> tuple[int, str]:

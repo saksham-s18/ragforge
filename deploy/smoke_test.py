@@ -3,9 +3,10 @@
     RAGFORGE_SMOKE_API_KEY=rfk_... RAGFORGE_SMOKE_METRICS_TOKEN=... \
         python deploy/smoke_test.py https://ragforge.example
 
-Use a key of a tenant that exists only for this purpose. The test writes one document,
-waits until it is searchable, asks for it, checks the citation, deletes it, and checks that
-it is gone. Exit code 0 only when every check passed.
+Use a key of a tenant that exists only for this purpose. The test writes one document and
+uploads one file, waits until they are searchable, asks for the document, checks the citation,
+deletes both, and checks that they are gone. Where uploads are switched off it checks that they
+are refused. Exit code 0 only when every check passed.
 """
 
 import argparse
@@ -24,13 +25,14 @@ class Api:
         self.key = key
 
     def call(self, method, path, body=None, headers=None, auth=True):
+        """``body``: bytes are sent as they are, anything else as JSON."""
         merged = {"Content-Type": "application/json", **(headers or {})}
         if auth:
             merged["X-API-Key"] = self.key
         request = urllib.request.Request(  # noqa: S310 - operator-supplied base URL
             self.base_url + path,
             method=method,
-            data=None if body is None else json.dumps(body).encode(),
+            data=body if body is None or isinstance(body, bytes) else json.dumps(body).encode(),
             headers=merged,
         )
         try:
@@ -62,6 +64,32 @@ def wait_for_job(api: Api, job_id: str, timeout: float) -> str:
     return f"timeout ({status})"
 
 
+def check_upload(api: Api, word: str, enabled: bool, index_timeout: float) -> None:
+    """A file goes through extraction, storage and indexing, and can be read back."""
+    path = f"smoke/{word}.html"
+    data = f"<h1>Smoke test file</h1><p>The file says {word}.</p><script>no()</script>".encode()
+    query = f"?source_path={path}"
+    code, text = api.call("POST", f"/api/v1/ingest/files{query}", data)
+    if not enabled:
+        check("uploads are switched off", code == 503 and "disabled" in text, f"{code} {text}")
+        return
+    check("file is accepted", code == 202, f"{code} {text}")
+    if code != 202:
+        return
+    file = json.loads(text)
+    status = wait_for_job(api, file["job_id"], index_timeout)
+    check("file is indexed", status == "completed", status)
+    scope = f"collection_id={file['collection_id']}"
+    document = file["document_id"]
+    code, text = api.call("GET", f"/api/v1/documents/{document}/chunks?{scope}")
+    check("its text is stored without scripts", word in text and "no()" not in text, text)
+    code, text = api.call("DELETE", f"/api/v1/ingest/documents/{document}?{scope}")
+    check("file is deleted", code == 202, text)
+    if code == 202:
+        status = wait_for_job(api, json.loads(text)["job_id"], index_timeout)
+        check("its vectors are removed", status == "completed", status)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("base_url")
@@ -77,6 +105,10 @@ def main() -> int:
 
     code, text = api.call("GET", "/health/ready", auth=False)
     check("ready: PostgreSQL (schema current) and Qdrant answer", code == 200, text)
+    features = json.loads(text).get("features", {}) if code == 200 else {}
+    print("      " + ", ".join(f"{name}: {state}" for name, state in features.items()))
+    uploads = features.get("uploads", "enabled")
+    check("the container has memory for uploads", uploads != "unavailable", uploads)
 
     query = {"question": "What is the smoke test code word?", "top_k": 3}
     check(
@@ -130,6 +162,8 @@ def main() -> int:
             check("deleted document is not cited", code == 200 and path not in text, text)
         status = wait_for_job(api, job_id, args.index_timeout)
         check("vectors of the deleted document are removed", status == "completed", status)
+
+    check_upload(api, word, uploads != "disabled", args.index_timeout)
 
     if token:
         code, text = api.call(

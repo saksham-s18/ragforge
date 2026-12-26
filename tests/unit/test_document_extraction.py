@@ -365,7 +365,7 @@ async def test_runner_refuses_work_beyond_its_queue(monkeypatch: pytest.MonkeyPa
     running = 0
     most = 0
 
-    async def slow(self: Any, request: bytes) -> bytes:
+    async def slow(self: Any, header: bytes, data: bytes) -> bytes:
         nonlocal running, most
         running += 1
         most = max(most, running)
@@ -474,7 +474,7 @@ def test_child_reports_missing_memory_without_needing_more(
     monkeypatch.setattr(child.json, "dumps", no_memory)
     assert child.main() == 0
     assert json.loads(output.getvalue()) == {
-        "kind": "too_large",
+        "kind": "memory",
         "message": "The document needs too much memory.",
     }
 
@@ -487,11 +487,12 @@ async def test_memory_limit_ends_an_extraction() -> None:
     small = SubprocessDocumentExtractor(ExtractionLimits(max_memory_bytes=128 * 1024 * 1024))
     with pytest.raises(DocumentTooLargeError, match="needs too much memory") as caught:
         await small.extract("big.html", data)
-    assert caught.value.kind == "too_large"
-    # Only the memory was the reason: the limit admits other files, and the production limit
-    # admits this one.
+    assert caught.value.kind == "memory"
+    # Only the memory was the reason: the limit admits other files, and a larger one admits
+    # this one.
     assert (await small.extract("small.html", HANDBOOK_HTML)).title == "Acme FAQ"
-    document = await SubprocessDocumentExtractor(LIMITS).extract("big.html", data)
+    large = SubprocessDocumentExtractor(ExtractionLimits(max_memory_bytes=512 * 1024 * 1024))
+    document = await large.extract("big.html", data)
     assert document.text == "first\n\nlast"
 
 
@@ -499,14 +500,14 @@ async def test_memory_limit_ends_an_extraction() -> None:
 async def test_memory_limit_ends_a_docx_extraction() -> None:
     small = SubprocessDocumentExtractor(ExtractionLimits(max_memory_bytes=128 * 1024 * 1024))
     production = build_extractor(Settings(_env_file=None))
-    assert production.limits.max_memory_bytes == 1024 * 1024 * 1024
+    assert production.limits.max_memory_bytes == 192 * 1024 * 1024
     data = docx_with_empty_runs(1_000_000)
     # More than 1 GB when parsed, although the file and its unpacked size are allowed.
     huge = docx_with_empty_runs(12_000_000)
     for extractor, content in ((small, data), (production, huge)):
         with pytest.raises(DocumentTooLargeError, match="needs too much memory") as caught:
             await extractor.extract("big.docx", content)
-        assert caught.value.kind == "too_large"
+        assert caught.value.kind == "memory"
     # Only the memory was the reason: the small limit admits other files, and the production
     # limit admits the file that the small one refused.
     for extractor, content in ((small, handbook_docx()), (production, data)):

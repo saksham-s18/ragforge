@@ -96,7 +96,10 @@ services:
     mem_limit: 64m
 
   migrate: *tls-client
-  api: *tls-client
+  api:
+    <<: *tls-client
+    environment:
+      RAGFORGE_UPLOADS_ENABLED: ${REHEARSAL_UPLOADS:-true}
   publisher: *tls-client
   indexer: *tls-client
   ops:
@@ -104,6 +107,7 @@ services:
       - ca:/ca:ro
       - ./smoke_test.py:/tools/smoke_test.py:ro
       - ./rehearsal/drill.py:/tools/drill.py:ro
+      - ./rehearsal/uploads.py:/tools/uploads.py:ro
 
 volumes:
   ca:

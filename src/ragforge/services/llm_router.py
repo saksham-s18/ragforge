@@ -6,6 +6,7 @@ from ragforge.core.metrics import PipelineMetrics
 from ragforge.core.pricing import LLMPrices
 from ragforge.domain.exceptions import (
     AllLLMProvidersFailedError,
+    LLMAuthenticationError,
     LLMError,
     LLMRateLimitError,
     LLMTimeoutError,
@@ -16,6 +17,10 @@ from ragforge.ports.llm import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
 
+# How long a fallback that refused its credentials is left alone. Every call would fail and
+# only delay the answer to the client; asking again later notices a key that works again.
+_REFUSED_PAUSE_SECONDS = 900.0
+
 
 def _failure(exc: LLMError) -> str:
     if isinstance(exc, LLMRateLimitError):
@@ -24,6 +29,8 @@ def _failure(exc: LLMError) -> str:
         return "timeout"
     if isinstance(exc, LLMTransientError):
         return "unavailable"
+    if isinstance(exc, LLMAuthenticationError):
+        return "auth_failed"
     return "error"
 
 
@@ -55,6 +62,43 @@ class LLMRouter:
         self._prices = prices or LLMPrices()
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
+        self._fallback_paused_until = 0.0
+        if metrics is not None and fallback_provider is not None:
+            metrics.set_llm_fallback_available(True)
+
+    def _usable_fallback(self) -> BaseLLMProvider | None:
+        if self.fallback_provider is None:
+            return None
+        if time.monotonic() < self._fallback_paused_until:
+            self._count_fallback("skipped")
+            return None
+        return self.fallback_provider
+
+    def _count_fallback(self, outcome: str) -> None:
+        if self._metrics is not None:
+            self._metrics.inc_llm_fallback(outcome)
+
+    def _fallback_answered(self) -> None:
+        self._count_fallback("ok")
+        self._fallback_paused_until = 0.0
+        if self._metrics is not None:
+            self._metrics.set_llm_fallback_available(True)
+
+    def _fallback_failed(self, name: str, exc: Exception) -> None:
+        self._count_fallback(_failure(exc) if isinstance(exc, LLMError) else "error")
+        if not isinstance(exc, LLMAuthenticationError):
+            return
+        self._fallback_paused_until = time.monotonic() + _REFUSED_PAUSE_SECONDS
+        if self._metrics is not None:
+            self._metrics.set_llm_fallback_available(False)
+        logger.error(
+            "The fallback LLM provider '%s' refuses its API key; there is no fallback for the "
+            "next %.0f minutes. Replace %s_API_KEY, or set RAGFORGE_LLM_FALLBACK_PROVIDER to "
+            "an empty value.",
+            name,
+            _REFUSED_PAUSE_SECONDS / 60,
+            name.upper(),
+        )
 
     def is_fallback_eligible(self, exc: Exception) -> bool:
         """Determine whether an exception qualifies for automated fallback routing.
@@ -87,8 +131,11 @@ class LLMRouter:
                 cost = self._prices.cost_nano_usd(name, model, *tokens)
             return response
         except LLMError as exc:
-            # Refused calls are not billed; a timeout may have been.
+            # Refused calls are not billed; a timeout may have been. An empty answer is.
             outcome, cost = _failure(exc), 0
+            if exc.usage is not None:
+                tokens = (exc.usage.prompt_tokens, exc.usage.completion_tokens)
+                cost = self._prices.cost_nano_usd(name, model, *tokens)
             raise
         except asyncio.CancelledError:
             outcome = "cancelled"
@@ -133,7 +180,9 @@ class LLMRouter:
             )
             return response
         except Exception as primary_exc:
-            if not self.is_fallback_eligible(primary_exc) or self.fallback_provider is None:
+            eligible = self.is_fallback_eligible(primary_exc)
+            fallback = self._usable_fallback() if eligible else None
+            if fallback is None:
                 # Fast fail for non-transient errors, programming bugs, or when no fallback exists
                 logger.debug(
                     "Primary provider '%s' raised non-fallback eligible error or no fallback "
@@ -143,7 +192,7 @@ class LLMRouter:
                 )
                 raise
 
-            fallback_name = self.fallback_provider.provider_name
+            fallback_name = fallback.provider_name
             error_desc = getattr(primary_exc, "message", str(primary_exc))
             logger.warning(
                 "Primary LLM provider '%s' failed with transient error: %s. "
@@ -154,7 +203,8 @@ class LLMRouter:
             )
 
             try:
-                fallback_response = await self._call(self.fallback_provider, request)
+                fallback_response = await self._call(fallback, request)
+                self._fallback_answered()
                 logger.info(
                     "Fallback provider '%s' succeeded following primary failure (model: %s)",
                     fallback_name,
@@ -162,6 +212,7 @@ class LLMRouter:
                 )
                 return fallback_response
             except Exception as fallback_exc:
+                self._fallback_failed(fallback_name, fallback_exc)
                 logger.error(
                     "Fallback provider '%s' also failed: %s",
                     fallback_name,

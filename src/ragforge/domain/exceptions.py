@@ -1,3 +1,11 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ragforge.domain.models import LLMUsage
+
+
 class RAGForgeError(Exception):
     """Base exception for all domain-specific errors in RAGForge."""
 
@@ -26,8 +34,9 @@ class DocumentExtractionError(IngestionError):
     """A file could not be turned into text.
 
     ``kind`` is a fixed code for clients and metrics: ``unsupported``, ``invalid``,
-    ``encrypted``, ``empty``, ``crashed``, ``ocr_unavailable``, ``too_large``, ``timeout`` or
-    ``busy``. The message never quotes the document and may be shown to its owner.
+    ``encrypted``, ``empty``, ``crashed``, ``ocr_unavailable``, ``too_large``, ``memory``,
+    ``timeout``, ``cancelled``, or one of :class:`ExtractionBusyError`. The message never
+    quotes the document and may be shown to its owner.
     """
 
     def __init__(self, message: str, kind: str = "invalid") -> None:
@@ -47,10 +56,22 @@ class ExtractionTimeoutError(DocumentExtractionError):
 
 
 class ExtractionBusyError(DocumentExtractionError):
-    """Too many files are being parsed already; the request can be repeated."""
+    """There is no capacity for the file now; the request can be repeated.
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, kind="busy")
+    ``busy``: too many files wait. ``tenant_busy``: the tenant has too many of its own.
+    ``queue_timeout``: no slot became free in time. ``unavailable``: this process has no
+    capacity at all (too little memory, or it is shutting down).
+    """
+
+    def __init__(self, message: str, kind: str = "busy") -> None:
+        super().__init__(message, kind=kind)
+
+
+class ExtractionCancelledError(DocumentExtractionError):
+    """Whoever asked for the extraction went away."""
+
+    def __init__(self) -> None:
+        super().__init__("The request was cancelled.", kind="cancelled")
 
 
 class ChunkingError(RAGForgeError):
@@ -93,6 +114,8 @@ class LLMError(RAGForgeError):
         super().__init__(message)
         self.provider = provider
         self.is_fallback_eligible = is_fallback_eligible
+        # Tokens the provider charges although the call gave no answer.
+        self.usage: LLMUsage | None = None
 
 
 class LLMConfigurationError(LLMError):

@@ -22,6 +22,7 @@ ROLES: tuple[ProcessRole, ...] = ("api", "publisher", "indexer", "operator")
 
 _VERIFIED_TLS = ("verify-ca", "verify-full")
 _MIN_SECRET_LENGTH = 16
+_OCR_MEMORY_MB = 1024
 _GUESSABLE_SECRETS = frozenset(
     {"", "postgres", "password", "admin", "root", "secret", "changeme", "change-me", "ragforge"}
 )
@@ -119,6 +120,26 @@ def _api_issues(settings: Settings) -> list[ConfigIssue]:
         issues.append(
             ConfigIssue(f"{provider.upper()}_API_KEY", "is required by the primary LLM provider")
         )
+    fallback = (settings.llm_fallback_provider or "").strip().lower()
+    fallback_key = {"openai": settings.openai_api_key, "groq": settings.groq_api_key}
+    if fallback in fallback_key and unwrap_secret(fallback_key[fallback]) is None:
+        issues.append(
+            ConfigIssue(
+                f"{fallback.upper()}_API_KEY",
+                "is unset, so there is no fallback LLM provider: provide it, or set "
+                "RAGFORGE_LLM_FALLBACK_PROVIDER to an empty value",
+                "warning",
+            )
+        )
+    if settings.uploads_enabled and settings.ocr_enabled:
+        if settings.extraction_max_memory_mb < _OCR_MEMORY_MB:
+            issues.append(
+                ConfigIssue(
+                    "RAGFORGE_EXTRACTION_MAX_MEMORY_MB",
+                    f"is too small for text recognition, which needs about {_OCR_MEMORY_MB}",
+                    "warning",
+                )
+            )
     if settings.reranking_enabled and settings.reranker_provider == "deterministic":
         issues.append(
             ConfigIssue(
