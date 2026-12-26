@@ -38,12 +38,27 @@ class ExtractionLimits(BaseModel):
     max_file_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     max_pages: int = Field(default=500, gt=0)
     max_chars: int = Field(default=2_000_000, gt=0)
+    # Paragraphs, headings, lists and tables. Each costs the process that receives the result
+    # about 1 KB, and that process has no memory limit of its own.
+    max_blocks: int = Field(default=50_000, gt=0)
     # Unpacked size of a DOCX (a ZIP archive): stops decompression bombs before parsing.
     max_unpacked_bytes: int = Field(default=200 * 1024 * 1024, gt=0)
     timeout_seconds: float = Field(default=120.0, gt=0)
-    max_memory_bytes: int = Field(default=1024 * 1024 * 1024, gt=0)
+    max_memory_bytes: int = Field(default=192 * 1024 * 1024, gt=0)
     ocr_enabled: bool = False
     ocr_max_pages: int = Field(default=20, gt=0)
+
+
+def check_size(characters: int, blocks: int, limits: ExtractionLimits) -> None:
+    """Refuse a result that is too large to hand on."""
+    if characters > limits.max_chars:
+        raise ExtractionFailure(
+            "too_large", f"The document has more than {limits.max_chars} characters of text."
+        )
+    if blocks > limits.max_blocks:
+        raise ExtractionFailure(
+            "too_large", f"The document has more than {limits.max_blocks} paragraphs and tables."
+        )
 
 
 class ExtractionReport(BaseModel):
@@ -192,7 +207,7 @@ def normalize_table(
 class LayoutBuilder:
     """Collects blocks in reading order and renders the canonical text."""
 
-    max_chars: int = 2_000_000
+    limits: ExtractionLimits = field(default_factory=ExtractionLimits)
     _parts: list[str] = field(default_factory=list)
     _blocks: list[LayoutBlock] = field(default_factory=list)
     _pages: list[PageStart] = field(default_factory=list)
@@ -210,10 +225,7 @@ class LayoutBuilder:
         separator = 2 if self._parts else 0
         start = self._length + separator
         self._length = start + len(text)
-        if self._length > self.max_chars:
-            raise ExtractionFailure(
-                "too_large", f"The document has more than {self.max_chars} characters of text."
-            )
+        check_size(self._length, len(self._blocks) + 1, self.limits)
         if self._page is not None and (not self._pages or self._pages[-1].number != self._page):
             self._pages.append(PageStart(offset=start if self._parts else 0, number=self._page))
         self._parts.append(text)
@@ -302,6 +314,7 @@ __all__ = [
     "ExtractionLimits",
     "ExtractionReport",
     "LayoutBuilder",
+    "check_size",
     "clean",
     "normalize_table",
     "one_line",

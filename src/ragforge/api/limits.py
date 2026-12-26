@@ -7,31 +7,43 @@ a deployment-wide limit belongs to the reverse proxy or gateway in front of the 
 
 import asyncio
 import hashlib
+import json
 import math
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Hashable
+from collections.abc import AsyncIterator, Callable, Collection, Hashable
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ragforge.api.errors import CLIENT_CLOSED_REQUEST
 from ragforge.core.config import Settings
 from ragforge.domain.enums import ApiScope
 
 
-class _BodyRejectedError(Exception):
-    def __init__(self, status_code: int, detail: bytes) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
+class _BodyRejectedError(HTTPException):
+    def __init__(self, status_code: int, detail: str, reason: str) -> None:
+        super().__init__(status_code, detail)
+        self.reason = reason
+
+
+def _too_large() -> _BodyRejectedError:
+    return _BodyRejectedError(413, "Request body is too large.", "too_large")
+
+
+def _too_slow() -> _BodyRejectedError:
+    return _BodyRejectedError(408, "Request body was not received in time.", "body_timeout")
 
 
 # Bodies up to this size are always accepted (every query fits). Larger ones share a budget
 # of this many maximum-size bodies per process.
 _SMALL_BODY_BYTES = 64 * 1024
 _LARGE_BODIES_IN_MEMORY = 8
+# How long the rest of a refused body is still received, and thrown away.
+_LINGER_SECONDS = 10.0
 
 
 class RequestBodyLimitMiddleware:
@@ -43,22 +55,53 @@ class RequestBodyLimitMiddleware:
     Bodies are in memory before the caller is authenticated. A limit per body alone would
     let anonymous clients fill the memory with many large bodies at once, so large bodies
     also share a budget; beyond it they get 503 while small requests are still served.
+
+    ``streamed_paths`` are the exception: their handlers authenticate first and read the body
+    themselves with :func:`read_body`, under the same limits. ``on_reject`` is told the
+    reason when such a body is refused.
     """
 
-    def __init__(self, app: ASGIApp, *, max_bytes: int, timeout_seconds: float) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_bytes: int,
+        timeout_seconds: float,
+        streamed_paths: Collection[str] = (),
+        on_reject: Callable[[str], None] = lambda reason: None,
+    ) -> None:
         self._app = app
         self._max_bytes = max_bytes
         self._timeout = timeout_seconds
+        self._streamed = frozenset(streamed_paths)
+        self._on_reject = on_reject
         self._large_bytes = 0
+
+    def _reserve(self, received: int, reserved: int) -> int:
+        """Count what was received so far of one body; returns what now counts as reserved."""
+        if received > self._max_bytes:
+            raise _too_large()
+        if received <= _SMALL_BODY_BYTES:
+            return reserved
+        if self._large_bytes + received - reserved > _LARGE_BODIES_IN_MEMORY * self._max_bytes:
+            raise _BodyRejectedError(503, "Too many large requests; retry later.", "body_budget")
+        self._large_bytes += received - reserved
+        return received
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
+        streamed = scope.get("path") in self._streamed
         for name, value in scope["headers"]:
             if name == b"content-length" and value.isdigit() and int(value) > self._max_bytes:
-                await self._reject(send, 413, b"Request body is too large.")
+                if streamed:
+                    self._on_reject("too_large")
+                await self._reject(receive, send, _too_large())
                 return
+        if streamed:
+            await self._stream(scope, receive, send)
+            return
 
         # Read the whole body first. Handlers need it complete anyway (JSON), and a limit
         # hit while the framework parses would surface as its generic 400 instead.
@@ -79,14 +122,7 @@ class RequestBodyLimitMiddleware:
                         messages.append(message)
                         break
                     body += message.get("body", b"")
-                    received = len(body)
-                    if received > self._max_bytes:
-                        raise _BodyRejectedError(413, b"Request body is too large.")
-                    if received > _SMALL_BODY_BYTES:
-                        self._large_bytes += received - reserved
-                        reserved = received
-                        if self._large_bytes > _LARGE_BODIES_IN_MEMORY * self._max_bytes:
-                            raise _BodyRejectedError(503, b"Too many large requests; retry later.")
+                    reserved = self._reserve(len(body), reserved)
                     if not message.get("more_body", False):
                         messages.append(
                             {"type": "http.request", "body": bytes(body), "more_body": False}
@@ -94,9 +130,12 @@ class RequestBodyLimitMiddleware:
                         break
             body.clear()
         except TimeoutError:
-            await self._reject(send, 408, b"Request body was not received in time.")
+            await self._reject(receive, send, _too_slow(), linger=False)
         except _BodyRejectedError as exc:
-            await self._reject(send, exc.status_code, exc.detail)
+            body.clear()
+            self._large_bytes -= reserved
+            reserved = 0
+            await self._reject(receive, send, exc)
         else:
             pending = iter(messages)
 
@@ -108,13 +147,77 @@ class RequestBodyLimitMiddleware:
         finally:
             self._large_bytes -= reserved
 
-    @staticmethod
-    async def _reject(send: Send, status_code: int, detail: bytes) -> None:
-        body = b'{"detail":"' + detail + b'"}'
+    async def _stream(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Pass the body on as it arrives, counted; answer early without cutting the line."""
+        received = reserved = 0
+        complete = early = False
+        deadline: float | None = None
+
+        async def counted() -> Message:
+            nonlocal received, reserved, complete, deadline
+            if complete:
+                return await receive()
+            if deadline is None:
+                deadline = asyncio.get_running_loop().time() + self._timeout
+            try:
+                async with asyncio.timeout_at(deadline):
+                    message = await receive()
+                if message["type"] == "http.request":
+                    received += len(message.get("body", b""))
+                    reserved = self._reserve(received, reserved)
+            except TimeoutError as exc:
+                self._on_reject("body_timeout")
+                raise _too_slow() from exc
+            except _BodyRejectedError as exc:
+                self._on_reject(exc.reason)
+                raise
+            complete = message["type"] != "http.request" or not message.get("more_body", False)
+            return message
+
+        async def lingering(message: Message) -> None:
+            nonlocal early, reserved
+            if message["type"] == "http.response.start" and not complete:
+                early = True
+                self._large_bytes -= reserved  # refused: nobody keeps what was received
+                reserved = 0
+                headers = [*message.get("headers", []), (b"connection", b"close")]
+                message = {**message, "headers": headers}
+            elif early and not message.get("more_body", False):
+                await send({**message, "more_body": True})
+                await self._discard(receive)
+                message = {"type": "http.response.body", "body": b"", "more_body": False}
+            await send(message)
+
+        try:
+            await self._app(scope, counted, lingering)
+        finally:
+            self._large_bytes -= reserved
+
+    async def _discard(self, receive: Receive) -> None:
+        """Receive the rest of a refused body, within limits, without keeping it.
+
+        Closing the connection while the client still sends resets it, and most clients then
+        report a broken connection instead of the answer that is already on its way.
+        """
+        left = 2 * self._max_bytes
+        try:
+            async with asyncio.timeout(min(self._timeout, _LINGER_SECONDS)):
+                while left > 0:
+                    message = await receive()
+                    if message["type"] != "http.request" or not message.get("more_body", False):
+                        return
+                    left -= len(message.get("body", b""))
+        except TimeoutError:
+            return
+
+    async def _reject(
+        self, receive: Receive, send: Send, error: _BodyRejectedError, *, linger: bool = True
+    ) -> None:
+        body = json.dumps({"detail": error.detail}).encode()
         await send(
             {
                 "type": "http.response.start",
-                "status": status_code,
+                "status": error.status_code,
                 "headers": [
                     (b"content-type", b"application/json"),
                     (b"content-length", str(len(body)).encode()),
@@ -123,7 +226,31 @@ class RequestBodyLimitMiddleware:
                 ],
             }
         )
+        if linger:
+            await send({"type": "http.response.body", "body": body, "more_body": True})
+            await self._discard(receive)
+            body = b""
         await send({"type": "http.response.body", "body": body})
+
+
+async def read_body(request: Request) -> bytes:
+    """The body of a request to one of the ``streamed_paths``.
+
+    One buffer: a client that sends few bytes at a time must not cost a list entry for each.
+    """
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            body += chunk
+    except ClientDisconnect as exc:
+        raise HTTPException(CLIENT_CLOSED_REQUEST, "The client went away.") from exc
+    return bytes(body)
+
+
+async def client_gone(request: Request) -> None:
+    """Return when the client has closed the connection. Only after the body was read."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
 
 
 class TokenBuckets:
@@ -250,5 +377,7 @@ __all__ = [
     "RequestBodyLimitMiddleware",
     "RequestLimiter",
     "TokenBuckets",
+    "client_gone",
+    "read_body",
     "too_many_requests",
 ]

@@ -4,12 +4,13 @@ import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from ragforge.adapters.chunkers import StructureChunker
 from ragforge.domain.models import Chunk, Document
 from ragforge.extraction.formats import detect_format
 from ragforge.extraction.model import ExtractedDocument
-from ragforge.ports.extraction import BaseDocumentExtractor
+from ragforge.ports.extraction import Abandoned, BaseDocumentExtractor
 
 
 @dataclass(frozen=True)
@@ -26,9 +27,11 @@ async def preview_document(
     *,
     chunk_size: int,
     chunk_overlap: int,
+    tenant_id: UUID | None = None,
+    abandoned: Abandoned | None = None,
 ) -> DocumentPreview:
     """Run the same steps as an ingestion up to the point where it would be stored."""
-    extracted = await extractor.extract(name, data)
+    extracted = await extractor.extract(name, data, tenant_id=tenant_id, abandoned=abandoned)
     title = extracted.title or Path(name).name
     document = Document(
         title=title,

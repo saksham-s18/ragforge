@@ -74,11 +74,13 @@ Grounded Answer + Application-Managed Source References
 7. **FastAPI Query Endpoint (`POST /api/v1/query`)**:
    - Production HTTP API endpoint accepting natural language questions and returning grounded answers with structured source references.
 
-## Files, Cited Answers and Usage (M2.3 – M2.5)
+## Files, Cited Answers and Usage (M2.3 – M2.6)
 
 - **[Files](docs/documents.md)**: upload PDF, DOCX, HTML, Markdown and text. Pages, headings and
   tables are kept, chunks follow them, and unchanged files are skipped. Files are parsed in separate
-  processes with limits on size, pages, time and number. OCR is optional.
+  processes with limits on size, pages, time and number, which share the memory of the container
+  and take turns between tenants. `RAGFORGE_UPLOADS_ENABLED=false` switches uploads off without
+  affecting answers. OCR is optional.
 - **[Cited answers](docs/documents.md#answers-with-citations)**: with `RAGFORGE_RAG_PROMPT_VERSION=2`,
   answers cite document, page and section, say whether they are complete, and every sentence is
   compared with the documents.

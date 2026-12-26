@@ -8,10 +8,15 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from ragforge.api.dependencies import get_reranker, start_usage_recorder
-from ragforge.api.errors import map_domain_exception
+from ragforge.api.dependencies import (
+    get_document_extractor,
+    get_reranker,
+    start_usage_recorder,
+)
+from ragforge.api.errors import map_domain_exception, retry_headers
 from ragforge.api.limits import RequestBodyLimitMiddleware, RequestLimiter
 from ragforge.api.observability import RequestMetricsMiddleware
+from ragforge.api.routes.documents import FILE_ROUTES
 from ragforge.api.routes.documents import router as documents_router
 from ragforge.api.routes.health import router as health_router
 from ragforge.api.routes.ingest import metrics_router
@@ -41,6 +46,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # A missing model must stop the deployment, not the first question. The model is
             # shared by the process, so requests find it loaded.
             await asyncio.to_thread(get_reranker, app_settings)
+        # Now rather than with the first file: it reports whether the memory suffices.
+        get_document_extractor(app_settings, Request({"type": "http", "app": app}))
+        if not app_settings.uploads_enabled:
+            logger.warning("File uploads are disabled (RAGFORGE_UPLOADS_ENABLED=false)")
     # Dependencies are wired per request; this one belongs to the application.
     usage = start_usage_recorder(Request({"type": "http", "app": app}))
     yield
@@ -96,6 +105,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         RequestBodyLimitMiddleware,
         max_bytes=app_settings.max_request_body_bytes,
         timeout_seconds=app_settings.request_body_timeout_seconds,
+        streamed_paths={app_settings.api_v1_prefix + path for path in FILE_ROUTES},
+        on_reject=app.state.metrics.inc_upload_rejected,
     )
     app.add_middleware(RequestMetricsMiddleware, metrics=app.state.metrics)  # outermost
 
@@ -112,7 +123,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code,
             exc,
         )
-        return JSONResponse(status_code=status_code, content={"detail": detail})
+        return JSONResponse(
+            status_code=status_code, content={"detail": detail}, headers=retry_headers(exc)
+        )
 
     @app.exception_handler(RequestValidationError)
     async def handle_request_validation(

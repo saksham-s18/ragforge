@@ -38,12 +38,14 @@ COPY alembic.ini ./
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="ragforge" org.opencontainers.image.revision="$REVISION"
 # Production by default: a container started without configuration refuses to run instead
-# of serving an unauthenticated development API.
+# of serving an unauthenticated development API. MALLOC_ARENA_MAX: glibc otherwise keeps up
+# to 8 heaps per CPU of the host, and the memory of large uploads stays in them.
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     HF_HUB_OFFLINE=1 \
     ORT_DISABLE_TELEMETRY=1 \
+    MALLOC_ARENA_MAX=2 \
     RAGFORGE_ENV=production \
     RAGFORGE_EMBEDDING_PROVIDER=fastembed \
     RAGFORGE_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5 \

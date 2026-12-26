@@ -4,7 +4,10 @@ Reads one JSON line (format and limits) and the file from standard input, writes
 object to standard output. Resource limits are set before any parser is imported.
 """
 
+import ctypes
 import json
+import os
+import signal
 import sys
 from typing import Any
 
@@ -14,8 +17,29 @@ from ragforge.extraction.model import ExtractionFailure, ExtractionLimits
 
 # Prepared in advance: after a MemoryError there may be no memory left to build it.
 _OUT_OF_MEMORY = json.dumps(
-    {"kind": "too_large", "message": "The document needs too much memory."}
+    {"kind": "memory", "message": "The document needs too much memory."}
 ).encode()
+_PR_SET_PDEATHSIG = 1
+
+
+def _subordinate(parent: int) -> None:
+    """Give way to the parent: for CPU time and memory, and when it ends (Linux).
+
+    Without this a killed service would leave processes behind that nobody waits for, and the
+    kernel could end the service instead of the one file that needs too much. With the same
+    priority, two extractions doubled the time of embedding a question on two CPUs.
+    """
+    if sys.platform != "linux":
+        return
+    os.nice(10)
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as file:
+            file.write("1000")
+    except OSError:
+        print("oom_score_adj cannot be set", file=sys.stderr)
+    ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != parent:  # it was gone before the kernel knew about the wish
+        os._exit(1)
 
 
 def _restrict(limits: ExtractionLimits) -> None:
@@ -33,30 +57,47 @@ def _restrict(limits: ExtractionLimits) -> None:
     api.setrlimit(api.RLIMIT_CORE, (0, 0))
 
 
+def _peak_memory() -> int:
+    """Most memory this process held, in bytes; 0 where the system does not say.
+
+    Not ``ru_maxrss``: that one starts with the size of the process that started this one.
+    """
+    try:
+        with open("/proc/self/status", encoding="ascii") as file:
+            return next(int(line.split()[1]) * 1024 for line in file if line.startswith("VmHWM:"))
+    except (OSError, ValueError, StopIteration):
+        return 0
+
+
+def _failure(kind: str, message: str) -> bytes:
+    return json.dumps(
+        {"kind": kind, "message": message, "peak_memory_bytes": _peak_memory()}
+    ).encode()
+
+
 def main() -> int:
     stream = sys.stdin.buffer
     header = json.loads(stream.readline())
     limits = ExtractionLimits.model_validate(header["limits"])
+    if "parent" in header:
+        _subordinate(int(header["parent"]))
     _restrict(limits)
     # Libraries may print; standard output carries only the result.
     output, sys.stdout = sys.stdout.buffer, sys.stderr
     try:
         result = extract(stream.read(), MimeType(header["mime"]), limits)
-        payload = b'{"result":' + result.model_dump_json().encode("utf-8", "replace") + b"}"
+        text = result.model_dump_json().encode("utf-8", "replace")
+        payload = b'{"peak_memory_bytes":%d,"result":' % _peak_memory() + text + b"}"
     except ExtractionFailure as exc:
-        payload = json.dumps({"kind": exc.kind, "message": exc.message}).encode()
+        payload = _failure(exc.kind, exc.message)
     except MemoryError:
         payload = _OUT_OF_MEMORY
     except RecursionError:
-        payload = json.dumps(
-            {"kind": "invalid", "message": "The document is nested too deeply."}
-        ).encode()
+        payload = _failure("invalid", "The document is nested too deeply.")
     except Exception as exc:
         # The type only: a parser's message can quote the document.
         print(f"{type(exc).__module__}.{type(exc).__qualname__}", file=sys.stderr)
-        payload = json.dumps(
-            {"kind": "invalid", "message": "The document could not be parsed."}
-        ).encode()
+        payload = _failure("invalid", "The document could not be parsed.")
     output.write(payload)
     output.flush()
     return 0

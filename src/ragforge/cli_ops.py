@@ -25,9 +25,11 @@ from ragforge.adapters.postgres import (
 )
 from ragforge.adapters.postgres.operations import PipelineBacklog
 from ragforge.adapters.postgres.schema import SchemaBehindError, require_current_schema
+from ragforge.adapters.vector_stores.qdrant import CONNECTION_LIMITS
 from ragforge.core.config import Settings, get_settings, unwrap_secret
 from ragforge.core.logging import setup_logging
 from ragforge.core.production import ROLES, production_config_issues
+from ragforge.core.resources import required_memory_mb
 from ragforge.domain.exceptions import RAGForgeError
 from ragforge.services.diagnostics import Finding, diagnose_backlog
 
@@ -200,6 +202,7 @@ async def _probe_qdrant(settings: Settings) -> Finding:
         url=settings.qdrant_url,
         api_key=unwrap_secret(settings.qdrant_api_key),
         check_compatibility=False,
+        limits=CONNECTION_LIMITS,
         timeout=int(_PROBE_SECONDS),
     )
     started = time.perf_counter()
@@ -258,6 +261,16 @@ async def execute_ops_command(args: argparse.Namespace, settings: Settings) -> i
         await engine.dispose()
 
 
+def _memory_needed(settings: Settings) -> str:
+    files, each = settings.extraction_max_concurrent, settings.extraction_max_memory_mb
+    reserved = settings.extraction_reserved_memory_mb
+    needed = required_memory_mb(concurrent=files, memory_mb=each, reserved_mb=reserved)
+    return (
+        f"uploads need a container memory limit of {needed} MB: {reserved} for the service and "
+        f"{files} x {each} for extractions; with less, fewer files are processed at once"
+    )
+
+
 def _check_config(args: argparse.Namespace) -> int:
     try:
         settings = get_settings()
@@ -271,6 +284,9 @@ def _check_config(args: argparse.Namespace) -> int:
         for issue in production_config_issues(settings, role):
             failed = failed or issue.severity == "error"
             print(f"{issue.severity:<8} {role:<10} {issue}")
+        if role == "api" and settings.uploads_enabled:
+            # Not checked here: this command may run in another container than the API.
+            print(f"{'info':<8} {role:<10} {_memory_needed(settings)}")
     print("configuration " + ("REJECTED" if failed else "accepted") + " for production")
     return 1 if failed else 0
 

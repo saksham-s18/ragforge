@@ -36,16 +36,52 @@ Each file is parsed in a process of its own that has no secrets and can be kille
 | `RAGFORGE_EXTRACTION_MAX_FILE_BYTES` | 10 MiB | 413 |
 | `RAGFORGE_EXTRACTION_MAX_PAGES` | 500 | 413 |
 | `RAGFORGE_EXTRACTION_TIMEOUT_SECONDS` | 120 | process killed, 422 |
-| `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` | 1024 | file refused |
-| `RAGFORGE_EXTRACTION_MAX_CONCURRENT`, `..._MAX_WAITING` | 2, 8 | 503, try again later |
+| `RAGFORGE_EXTRACTION_MAX_BLOCKS` | 50,000 paragraphs, headings, lists and tables | 413 |
+| `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` | 192 | process ended, 413 |
+| `RAGFORGE_EXTRACTION_MAX_PER_TENANT` | 4 files, extracted or waiting | 429 with `Retry-After` |
+| `RAGFORGE_EXTRACTION_MAX_CONCURRENT`, `..._MAX_WAITING` | 2, 8 | 503 with `Retry-After` |
+| `RAGFORGE_EXTRACTION_QUEUE_TIMEOUT_SECONDS` | 30 | 503 with `Retry-After` |
 
 Other file types, and files whose content contradicts their extension, are answered with 415;
 damaged or encrypted ones with 422 and the reason.
 
-The memory limit is enforced by the kernel on Linux only; on Windows only the timeout protects.
-Real reports of 30 to 130 pages took 8 to 23 seconds and up to 121 MB. The production compose file
-gives the API 1 GB: raise `RAGFORGE_API_MEMORY` or lower the limit if strangers upload files.
 The body size limit `RAGFORGE_MAX_REQUEST_BODY_BYTES` and the reverse proxy must allow the file.
+
+- The key, the switch below, the tenant's quota and the free capacity are checked before the file is
+  received. A client that sends `Expect: 100-continue` learns of a refusal without sending the file.
+- Tenants take turns, and one tenant never occupies every place at once.
+- Extractions have a lower CPU priority than questions (Linux). Answers still get slower when both
+  compete for the two CPUs of the API container.
+- If the client closes the connection before the file is extracted, the extraction ends and nothing
+  is stored. Files exist only in memory and in pipes; none is written to disk.
+
+### Memory
+
+Extractions share the memory of the API container:
+
+`container ≥ RAGFORGE_EXTRACTION_RESERVED_MEMORY_MB (640) + concurrent (2) × memory (192) = 1024 MB`
+
+If the container has less, the API extracts fewer files at once, then gives each less memory (at
+least 128 MB), then none. The log, `/health/ready` (`features.uploads`) and the metric
+`ragforge_extraction_slots` say so. `ragforge config check --role api` prints the memory the settings
+need. The reserve is for the service itself and for uploads in transit. The service embeds at most two
+questions at once: more are slower, and each needs memory that ONNX Runtime does not give back. After
+six rounds of four files with 49,000 paragraphs and 28 long questions at once the process held 401 MB.
+The image sets `MALLOC_ARENA_MAX=2`; set it too if you run the API without the image, because large
+uploads otherwise leave memory behind in every heap of the C library.
+
+Real reports of 35 to 130 pages needed up to 128 MB, so 192 leaves room. A file of many small
+elements can need more: raise the limit and the container's memory together. Recognizing scanned
+pages needs about 1024 MB. The kernel enforces the limit on Linux only; on Windows only the timeout
+protects.
+
+### Switching uploads off
+
+`RAGFORGE_UPLOADS_ENABLED=false` and a restart of the API. `/ingest/files` and `/documents/preview`
+then answer 503 `File uploads are disabled.` to every valid key (401 and 403 as before to others)
+without receiving the file. Questions, answers, deletion and text sent to `/ingest` go on, and files
+stored earlier stay searchable. `/health/ready` shows `"uploads": "disabled"`; the service stays ready.
+The command line is not affected.
 
 ### Scanned pages
 

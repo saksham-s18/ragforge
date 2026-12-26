@@ -4,12 +4,19 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from ragforge.adapters.postgres.schema import SchemaBehindError, require_current_schema
 from ragforge.adapters.vector_stores.qdrant import QdrantVectorStore
-from ragforge.api.dependencies import _resolve_settings, get_uow_factory, get_vector_store
+from ragforge.api.dependencies import (
+    _resolve_settings,
+    get_metrics,
+    get_uow_factory,
+    get_vector_store,
+)
+from ragforge.core.config import Settings, unwrap_secret
+from ragforge.core.metrics import PipelineMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +26,11 @@ router = APIRouter(tags=["Health"])
 READINESS_PROBE_TIMEOUT_SECONDS = 2.0
 
 CheckStatus = Literal["ok", "unavailable", "not_configured"]
+# uploads: limited = fewer at once, or with less memory, than configured; unavailable = the
+# container has no memory for them. llm_fallback: refused = the provider rejects its key.
+FeatureStatus = Literal[
+    "enabled", "disabled", "limited", "unavailable", "not_configured", "refused"
+]
 
 
 class HealthResponse(BaseModel):
@@ -34,6 +46,9 @@ class ReadinessResponse(BaseModel):
     status: Literal["ready", "not_ready"]
     service: str = "ragforge"
     checks: dict[str, CheckStatus]
+    # What works only in part or is switched off. Never makes the service "not_ready":
+    # questions are answered without these.
+    features: dict[str, FeatureStatus] = Field(default_factory=dict)
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -53,6 +68,26 @@ async def _probe(name: str, probe: Callable[[], Awaitable[None]]) -> CheckStatus
         logger.warning("Readiness probe failed dependency=%s error=%s", name, type(exc).__name__)
         return "unavailable"
     return "ok"
+
+
+def _uploads(settings: Settings, metrics: PipelineMetrics) -> FeatureStatus:
+    if not settings.uploads_enabled:
+        return "disabled"
+    slots, memory = metrics.extraction_slots, metrics.extraction_memory_limit_bytes
+    if slots is None or memory is None:
+        return "enabled"  # not measured: no file was extracted and no startup check ran
+    if slots == 0:
+        return "unavailable"
+    reduced = memory < settings.extraction_max_memory_mb * 1024 * 1024
+    return "limited" if reduced or slots < settings.extraction_max_concurrent else "enabled"
+
+
+def _llm_fallback(settings: Settings, metrics: PipelineMetrics) -> FeatureStatus:
+    name = (settings.llm_fallback_provider or "").strip().lower()
+    key = {"openai": settings.openai_api_key, "groq": settings.groq_api_key}.get(name)
+    if not unwrap_secret(key):
+        return "not_configured"
+    return "refused" if metrics.llm_fallback_available is False else "enabled"
 
 
 @router.get(
@@ -99,4 +134,12 @@ async def readiness_check(request: Request, response: Response) -> ReadinessResp
     ready = all(status != "unavailable" for status in checks.values())
     if not ready:
         response.status_code = 503
-    return ReadinessResponse(status="ready" if ready else "not_ready", checks=checks)
+    metrics = get_metrics(request)
+    return ReadinessResponse(
+        status="ready" if ready else "not_ready",
+        checks=checks,
+        features={
+            "uploads": _uploads(settings, metrics),
+            "llm_fallback": _llm_fallback(settings, metrics),
+        },
+    )

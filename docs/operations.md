@@ -19,7 +19,7 @@ What to keep in mind:
 ## First look
 
 ```bash
-curl -s http://127.0.0.1:8000/health/ready   # which dependency is unavailable
+curl -s http://127.0.0.1:8000/health/ready   # which dependency is unavailable, which feature limited
 compose ps                                   # restarts, health
 ops ops status                               # outbox, dead letters, unfinished and failed jobs
 ops ops diagnose                             # the same with causes and next steps
@@ -49,8 +49,9 @@ The access log and `ragforge_http_requests_total` show route and status.
 | 401, 403 | key missing, wrong, expired, revoked, or lacking a scope | [authentication failures](#authentication-failures) |
 | 408, 413, 422 | request too slow, too large, or invalid | client |
 | 413, 415, 422 on `/ingest/files` | file too large, unsupported or damaged; the response says which | client ([limits](documents.md#limits)) |
-| 429 | a tenant reached its rate limit or quota | see `Retry-After`; raise the limit only if capacity allows |
-| 503 on `/ingest/files` | too many files are being extracted | client repeats; add API processes if it persists |
+| 429 | a tenant reached its rate limit or quota, or has too many files in extraction | see `Retry-After`; raise the limit only if capacity allows |
+| 499 | the client closed the connection before the answer | client timeout too short |
+| 503 on `/ingest/files` | no capacity, or switched off; the response says which | [uploads refused](#uploads-refused) |
 | 502, 503 with an LLM message | provider refuses or is unavailable | check the provider's status, key, and whether it still serves the model |
 | 500 naming the LLM provider | its key is missing or rejected | renew the key |
 | 503 otherwise | PostgreSQL or Qdrant unavailable | sections below |
@@ -58,6 +59,33 @@ The access log and `ragforge_http_requests_total` show route and status.
 
 "Collection changed during retrieval" during an embedding cutover is expected for single
 queries; they can be repeated. If it continues, see [embedding migrations](#embedding-migrations).
+
+### Uploads refused
+
+`ragforge_uploads_rejected_total` names the reason. `/health/ready` shows the state of uploads.
+
+| Reason | Meaning | Action |
+|---|---|---|
+| `disabled` | `RAGFORGE_UPLOADS_ENABLED=false` | intended; [switch](documents.md#switching-uploads-off) |
+| `busy`, `queue_timeout` | more files than the API processes at once | clients repeat; add an API container if it persists |
+| `tenant_busy` | one tenant sends more than its share | that client should send fewer at once |
+| `unavailable` | the container has no memory for extractions, or the API is stopping | the log says how much is missing; raise `RAGFORGE_API_MEMORY` |
+| `too_large`, `unsupported`, `body_timeout`, `body_budget` | too large, of another type, or sent too slowly; too many large ones in transit | client |
+| `cancelled` | the client left while its file waited | client timeout too short |
+
+`ragforge_extractions_total` counts what became of files that were processed. `memory` and `timeout`:
+the file needs more than the [limits](documents.md#limits) allow. Many `crashed`: a parser fails or
+something kills processes; the log has the exit code. A file that fails never affects others.
+Under attack, switch uploads off; questions continue.
+
+### LLM fallback refused
+
+The fallback provider rejects its API key (`ragforge_llm_fallback_available` 0, `/health/ready`
+`"llm_fallback": "refused"`). Answers come from the primary provider only: if it fails, clients get
+503, never a made-up answer. RAGForge asks the fallback again every 15 minutes. Replace the key and
+restart the API, or set `RAGFORGE_LLM_FALLBACK_PROVIDER` to an empty value. Without a key there is no
+fallback; `config check --role api` warns about it. Check a new key with the provider's own tools:
+RAGForge makes no test call, because it would cost money.
 
 ### Slow queries
 

@@ -53,7 +53,7 @@ class InProcessExtractor(BaseDocumentExtractor):
     def fingerprint_payload(self) -> dict[str, Any]:
         return {"version": 1}
 
-    async def extract(self, name: str, data: bytes) -> ExtractedDocument:
+    async def extract(self, name: str, data: bytes, **context: Any) -> ExtractedDocument:
         try:
             return extract(data, detect_format(name, data), ExtractionLimits())
         except ExtractionFailure as exc:
@@ -197,7 +197,7 @@ def test_upload_refuses_unsafe_source_paths(
     [
         (DocumentExtractionError("Unsupported file type.", kind="unsupported"), 415),
         (DocumentExtractionError("Too many pages.", kind="too_large"), 413),
-        (DocumentTooLargeError("The document needs too much memory.", kind="too_large"), 413),
+        (DocumentTooLargeError("The document needs too much memory.", kind="memory"), 413),
         (DocumentExtractionError("Protected by a password.", kind="encrypted"), 422),
         (ExtractionTimeoutError("Took too long."), 422),
         (ExtractionBusyError("Busy."), 503),

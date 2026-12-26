@@ -31,7 +31,7 @@ from ragforge.adapters.postgres import (
 from ragforge.adapters.postgres.retrieval import PostgresTenantChunkAuthority
 from ragforge.adapters.rerankers import DeterministicReranker
 from ragforge.adapters.vector_stores.in_memory import InMemoryVectorStore
-from ragforge.adapters.vector_stores.qdrant import QdrantVectorStore
+from ragforge.adapters.vector_stores.qdrant import CONNECTION_LIMITS, QdrantVectorStore
 from ragforge.core.config import Settings, unwrap_secret
 from ragforge.domain.enums import MimeType
 from ragforge.domain.exceptions import ConfigurationError, EvaluationError
@@ -224,6 +224,7 @@ async def collection_backend(
         url=settings.qdrant_url,
         api_key=unwrap_secret(settings.qdrant_api_key),
         check_compatibility=False,
+        limits=CONNECTION_LIMITS,
         timeout=settings.qdrant_timeout_seconds,
     )
     backend: EvaluationBackend | None = None

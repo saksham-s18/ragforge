@@ -5,6 +5,7 @@ from ragforge.extraction.model import (
     ExtractedDocument,
     ExtractionFailure,
     ExtractionLimits,
+    check_size,
 )
 
 EXTENSIONS: dict[str, MimeType] = {
@@ -62,10 +63,7 @@ def extract(data: bytes, mime: MimeType, limits: ExtractionLimits) -> ExtractedD
         from ragforge.extraction.markdown import extract_text
 
         result = extract_text(data, markdown=mime == MimeType.MARKDOWN)
-        if len(result.text) > limits.max_chars:
-            raise ExtractionFailure(
-                "too_large", f"The document has more than {limits.max_chars} characters of text."
-            )
+        check_size(len(result.text), len(result.layout.blocks), limits)
     if not result.text.strip():
         hint = " It consists of scanned images." if result.report.pages_without_text else ""
         raise ExtractionFailure("empty", f"The document contains no text.{hint}")

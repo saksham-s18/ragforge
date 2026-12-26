@@ -13,8 +13,10 @@ from ragforge.api.dependencies import (
     get_document_catalog,
     get_document_extractor,
     get_embedding_provider,
+    get_metrics,
     get_tenant_quota_guard,
 )
+from ragforge.api.limits import client_gone, read_body
 from ragforge.api.routes.ingest import (
     IngestDocumentResponse,
     ingest_response,
@@ -39,6 +41,9 @@ from ragforge.services.document_preview import preview_document
 from ragforge.services.tenant_quota import TenantQuotaGuard
 
 router = APIRouter(tags=["Documents"])
+
+# Their bodies are files, received only after the caller may send one.
+FILE_ROUTES = ("/ingest/files", "/documents/preview")
 
 _FILE_BODY: dict[str, Any] = {
     "requestBody": {
@@ -108,6 +113,31 @@ def _file_name(value: str) -> str:
     return value.replace("\\", "/").rsplit("/", 1)[-1]
 
 
+def _accept_file(
+    request: Request, settings: Settings, extractor: BaseDocumentExtractor, tenant: UUID | None
+) -> None:
+    """Refuse a file before it is received. Call it after authentication.
+
+    Raises:
+        HTTPException: 503 when uploads are switched off, 413 when the file is too large.
+        ExtractionBusyError: there is no capacity for it.
+    """
+    metrics = get_metrics(request)
+    if not settings.uploads_enabled:
+        metrics.inc_upload_rejected("disabled")
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="File uploads are disabled."
+        )
+    size = request.headers.get("content-length", "")
+    if size.isdigit() and int(size) > settings.extraction_max_file_bytes:
+        metrics.inc_upload_rejected("too_large")
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"The file exceeds {settings.extraction_max_file_bytes} bytes.",
+        )
+    extractor.check_capacity(tenant)
+
+
 def _query_text(value: str, *checks: Any) -> str:
     try:
         for check in checks:
@@ -164,6 +194,7 @@ async def ingest_file(
         DistributedIngestionService, Depends(get_distributed_ingestion_service)
     ],
     embedding_provider: Annotated[BaseEmbeddingProvider, Depends(get_embedding_provider)],
+    extractor: _Extractor,
     settings: _SettingsParam,
     credentials: _Credentials,
     quotas: Annotated[TenantQuotaGuard | None, Depends(get_tenant_quota_guard)],
@@ -177,10 +208,12 @@ async def ingest_file(
     """The request body is the file itself; ``source_path`` names it and its type.
 
     The answer comes after the file was extracted and stored. A file that is unchanged since
-    its last upload is answered with ``skipped`` without being parsed again.
+    its last upload is answered with ``skipped`` without being parsed again. If the client
+    closes the connection before the file is extracted, nothing is stored.
     """
     app_settings = effective_settings(request, settings)
     tenant = await require_tenant(request, settings, credentials, ApiScope.INGEST, tenant_id)
+    _accept_file(request, app_settings, extractor, tenant)
     path = _query_text(source_path, source_path_text)
     label = _query_text(title, storable_text, single_line_text) if title else None
     target = resolve_ingest_target(
@@ -192,11 +225,11 @@ async def ingest_file(
         ),
         auto_provision=auto_provision,
     )
-    data = await request.body()
-    if not data:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="The file is empty.")
     if quotas is not None:
         await quotas.check_ingest(tenant, target.collection_id, path)
+    data = await read_body(request)
+    if not data:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="The file is empty.")
     receipt = await ingestion_service.ingest_file(
         tenant_id=tenant,
         collection_id=target.collection_id,
@@ -205,6 +238,7 @@ async def ingest_file(
         file_name=_file_name(path),
         title=label,
         force=force,
+        abandoned=lambda: client_gone(request),
         auto_provision=target.auto_provision,
         tenant_slug=f"tenant-{tenant.hex[:12]}",
         collection_name=target.collection_name,
@@ -234,11 +268,15 @@ async def preview_file(
     limit: Annotated[int, Query(ge=0, le=200)] = 20,
 ) -> DocumentPreviewResponse:
     app_settings = effective_settings(request, settings)
-    await resolve_request_tenant(request, app_settings, credentials, ApiScope.INGEST, None)
+    tenant = await resolve_request_tenant(request, app_settings, credentials, ApiScope.INGEST, None)
+    _accept_file(request, app_settings, extractor, tenant)
+    name = _file_name(_query_text(file_name, source_path_text))
     preview = await preview_document(
         extractor,
-        _file_name(_query_text(file_name, source_path_text)),
-        await request.body(),
+        name,
+        await read_body(request),
+        tenant_id=tenant,
+        abandoned=lambda: client_gone(request),
         chunk_size=app_settings.structure_chunk_chars,
         chunk_overlap=app_settings.structure_chunk_overlap,
     )
@@ -355,4 +393,4 @@ async def get_document_chunks(
     return [_stored_chunk(chunk) for chunk in chunks]
 
 
-__all__ = ["router"]
+__all__ = ["FILE_ROUTES", "router"]

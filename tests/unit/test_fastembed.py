@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -5,7 +7,10 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from ragforge.adapters.embeddings.fastembed import FastEmbedProvider
+from ragforge.adapters.embeddings.fastembed import (
+    MAX_CONCURRENT_INFERENCES,
+    FastEmbedProvider,
+)
 from ragforge.adapters.vector_stores.in_memory import InMemoryVectorStore
 from ragforge.core.config import Settings, resolve_vector_dimension
 from ragforge.domain.exceptions import (
@@ -292,3 +297,33 @@ def test_fastembed_unrecognized_model_unknown_dimension_fails_explicitly() -> No
                 model_name="org/completely-unknown-model",
                 model=untyped_model,
             )
+
+
+async def test_inferences_at_once_are_limited_and_abandoned_ones_never_start() -> None:
+    """ONNX Runtime keeps the memory of the most inferences that ever ran at once."""
+    running = most = started = 0
+    lock, release = threading.Lock(), threading.Event()
+
+    class Slow(DummyMockModel):
+        def query_embed(self, query: str) -> Iterator[np.ndarray]:
+            nonlocal running, most, started
+            with lock:
+                running, started = running + 1, started + 1
+                most = max(most, running)
+            release.wait(10)
+            with lock:
+                running -= 1
+            return super().query_embed(query)
+
+    # The limit holds for the process, not for one provider.
+    providers = [FastEmbedProvider(model=Slow()) for _ in range(3)]
+    tasks = [asyncio.create_task(p.embed_query("x")) for p in providers for _ in range(10)]
+    await asyncio.sleep(0.1)
+    for task in tasks[MAX_CONCURRENT_INFERENCES + 5 :]:
+        task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert most == MAX_CONCURRENT_INFERENCES
+    assert started == MAX_CONCURRENT_INFERENCES + 5
+    assert sum(isinstance(r, list) for r in results) == started

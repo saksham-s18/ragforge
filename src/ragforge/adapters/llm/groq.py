@@ -126,8 +126,9 @@ class GroqLLMProvider(BaseLLMProvider):
 
         try:
             completion = await self._client.chat.completions.create(**create_kwargs)
-        except groq.AuthenticationError as exc:
-            msg = self._sanitize(f"Groq authentication failed: {exc.message}")
+        except (groq.AuthenticationError, groq.PermissionDeniedError) as exc:
+            # Without the provider's words, which quote a part of the key.
+            msg = f"Groq authentication failed: GROQ_API_KEY refused ({exc.status_code})."
             raise LLMAuthenticationError(msg, provider="groq") from exc
         except groq.RateLimitError as exc:
             msg = self._sanitize(f"Groq rate limit exceeded: {exc.message}")
@@ -160,16 +161,6 @@ class GroqLLMProvider(BaseLLMProvider):
             msg = self._sanitize(f"Unexpected error executing Groq generation: {exc}")
             raise LLMError(msg, provider="groq") from exc
 
-        content = ""
-        if completion.choices and completion.choices[0].message:
-            content = completion.choices[0].message.content or ""
-        if not content.strip():
-            # Reasoning models can spend the whole token budget before the first word.
-            reason = completion.choices[0].finish_reason if completion.choices else None
-            raise LLMProviderUnavailableError(
-                f"Groq returned no text (finish_reason={reason}).", provider="groq"
-            )
-
         usage: LLMUsage | None = None
         if completion.usage:
             usage = LLMUsage(
@@ -177,6 +168,18 @@ class GroqLLMProvider(BaseLLMProvider):
                 completion_tokens=completion.usage.completion_tokens or 0,
                 total_tokens=completion.usage.total_tokens or 0,
             )
+
+        content = ""
+        if completion.choices and completion.choices[0].message:
+            content = completion.choices[0].message.content or ""
+        if not content.strip():
+            # Reasoning models can spend the whole token budget before the first word.
+            reason = completion.choices[0].finish_reason if completion.choices else None
+            error = LLMProviderUnavailableError(
+                f"Groq returned no text (finish_reason={reason}).", provider="groq"
+            )
+            error.usage = usage
+            raise error
 
         model_name = (
             completion.model

@@ -40,6 +40,33 @@ groups:
         annotations:
           summary: Queries failed because the serving generation kept changing
           runbook: docs/operations.md#api-errors
+      - alert: RagforgeUploadsUnavailable
+        expr: min(ragforge_extraction_slots) == 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: The API container has no memory for file extraction
+          runbook: docs/operations.md#uploads-refused
+      - alert: RagforgeUploadsOverloaded
+        expr: sum(increase(ragforge_uploads_rejected_total{reason=~"busy|queue_timeout"}[15m])) > 20
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: Files are refused because too many are being extracted
+          runbook: docs/operations.md#uploads-refused
+      - alert: RagforgeExtractionCrashes
+        expr: sum(increase(ragforge_extractions_total{outcome=~"crashed|memory|timeout"}[1h])) > 10
+        labels: { severity: ticket }
+        annotations:
+          summary: Many files crash the parser or need too much memory or time
+          runbook: docs/operations.md#uploads-refused
+      - alert: RagforgeLlmFallbackRefused
+        expr: min(ragforge_llm_fallback_available) == 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: The fallback LLM provider rejects its API key
+          runbook: docs/operations.md#llm-fallback-refused
 
   - name: ragforge-pipeline
     # These gauges come from PostgreSQL through any API process, so they also reveal dead

@@ -36,7 +36,7 @@ nothing this design needs.
 | Protection | Enforced by the application | Must be provided by the infrastructure |
 |---|---|---|
 | Client authentication, scopes, tenant isolation | yes | |
-| Rate limits, quotas, request size and time limits | yes, per API process | connection flood and DDoS protection. Bodies are received before the caller is authenticated: anonymous clients can occupy the 8 places for requests above 64 KiB, never the memory |
+| Rate limits, quotas, request size and time limits | yes, per API process | connection flood and DDoS protection. Bodies are received before the caller is authenticated (files after it): anonymous clients can occupy the 8 places for requests above 64 KiB, never the memory |
 | TLS to clients | | reverse proxy |
 | TLS to PostgreSQL, Qdrant, Kafka | refuses to start without it | certificates, servers that reject plain connections |
 | Least-privilege database access | [roles.sql](../deploy/postgres/roles.sql) | separate administrator credentials |
@@ -141,8 +141,14 @@ one is completed by running it again.
 The release before M2.5 cannot read a key that has the scope `usage:read`: after a rollback, such
 keys fail. Give the scope to separate keys, not to those that query or ingest.
 
-Files (`/ingest/files`) need more memory than text: see [limits](documents.md#limits) before you
-announce uploads. The image does not contain OCR.
+Files (`/ingest/files`) are extracted in the API container. Its default limit of 1 GB is just enough
+for two at a time; [memory](documents.md#memory) has the calculation and
+[switching uploads off](documents.md#switching-uploads-off) the emergency switch. The image does not
+contain OCR.
+
+M2.6 lowers the memory of one extraction from 1024 to 192 MB, because two of them could need twice
+what the container has, and refuses files with more than 50,000 paragraphs. If larger files were
+accepted before, set `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` and `RAGFORGE_API_MEMORY` accordingly.
 
 Before an update from M1.8 or older, set the new required settings (`config check` lists
 them): TLS modes, Qdrant key, metrics token, and `RAGFORGE_RATE_LIMIT_*` or quotas if the
@@ -166,9 +172,11 @@ All actions are pinned to commits, images to digests. Update them deliberately.
 
 `bash deploy/rehearsal/run.sh all` deploys the production files against disposable PostgreSQL,
 Qdrant and Kafka with verified TLS and authentication, then runs every recovery drill from
-[operations.md](operations.md) and removes everything. It needs 2 GB of free memory in
-Docker and no credentials. The LLM is a stub, so the rehearsal does not prove that the
-provider still serves the configured model.
+[operations.md](operations.md) and removes everything. The upload drill sends real, damaged,
+hostile and too many files to the production image and measures its memory. The rehearsal needs
+2.5 GB of free memory in Docker, because the API gets the 1 GB of production, and no credentials.
+The LLM is a stub, so the rehearsal does not prove that the provider still serves the configured
+model.
 
 ## Cost
 

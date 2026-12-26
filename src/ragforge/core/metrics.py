@@ -125,6 +125,20 @@ class PipelineMetrics:
     extraction_latency: LatencySummary = field(default_factory=LatencySummary)
     # Files by outcome: "ok" or the kind of the error.
     extractions_total: dict[str, int] = field(default_factory=dict)
+    # Files that are extracted or wait now, and what this process allows (None: it has not
+    # extracted anything, so nothing is known).
+    extraction_running: int = 0
+    extraction_waiting: int = 0
+    extraction_slots: int | None = None
+    extraction_memory_limit_bytes: int | None = None
+    # Largest memory of an extraction process so far.
+    extraction_peak_memory_bytes: int = 0
+    # Files refused before an extraction began, by fixed reason code.
+    uploads_rejected_total: dict[str, int] = field(default_factory=dict)
+    # Use of the fallback LLM provider by outcome, and whether it can be used (None: there is
+    # none, False: it refused its credentials).
+    llm_fallback_total: dict[str, int] = field(default_factory=dict)
+    llm_fallback_available: bool | None = None
     # Authentication outcomes. Deliberately unlabelled by tenant or key: global metrics
     # must not reveal which tenants exist or how active they are.
     api_auth_success_total: int = 0
@@ -229,8 +243,33 @@ class PipelineMetrics:
         with self._lock:
             self.usage_dropped_total += count
 
-    def observe_extraction(self, seconds: float, outcome: str) -> None:
+    def set_extraction_load(self, running: int, waiting: int) -> None:
         with self._lock:
+            self.extraction_running = running
+            self.extraction_waiting = waiting
+
+    def set_extraction_plan(self, slots: int, memory_bytes: int) -> None:
+        with self._lock:
+            self.extraction_slots = slots
+            self.extraction_memory_limit_bytes = memory_bytes
+
+    def inc_upload_rejected(self, reason: str) -> None:
+        with self._lock:
+            self.uploads_rejected_total[reason] = self.uploads_rejected_total.get(reason, 0) + 1
+
+    def inc_llm_fallback(self, outcome: str) -> None:
+        with self._lock:
+            self.llm_fallback_total[outcome] = self.llm_fallback_total.get(outcome, 0) + 1
+
+    def set_llm_fallback_available(self, available: bool) -> None:
+        with self._lock:
+            self.llm_fallback_available = available
+
+    def observe_extraction(self, seconds: float, outcome: str, peak_memory_bytes: int = 0) -> None:
+        with self._lock:
+            self.extraction_peak_memory_bytes = max(
+                self.extraction_peak_memory_bytes, peak_memory_bytes
+            )
             self.extraction_latency.observe(seconds)
             self.extractions_total[outcome] = self.extractions_total.get(outcome, 0) + 1
         self.observe_operation("extraction", seconds, outcome=outcome)
@@ -331,6 +370,14 @@ class PipelineMetrics:
                 "rerank_latency": self.rerank_latency.to_dict(),
                 "extraction_latency": self.extraction_latency.to_dict(),
                 "extractions_total": dict(self.extractions_total),
+                "extraction_running": self.extraction_running,
+                "extraction_waiting": self.extraction_waiting,
+                "extraction_slots": self.extraction_slots,
+                "extraction_memory_limit_bytes": self.extraction_memory_limit_bytes,
+                "extraction_peak_memory_bytes": self.extraction_peak_memory_bytes,
+                "uploads_rejected_total": dict(self.uploads_rejected_total),
+                "llm_fallback_total": dict(self.llm_fallback_total),
+                "llm_fallback_available": self.llm_fallback_available,
                 "usage_flush_failures_total": self.usage_flush_failures_total,
                 "usage_dropped_total": self.usage_dropped_total,
                 "api_auth_success_total": self.api_auth_success_total,

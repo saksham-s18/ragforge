@@ -161,7 +161,8 @@ class Settings(BaseSettings):
     )
     llm_fallback_provider: str | None = Field(
         default="openai",
-        description="Optional fallback LLM provider identifier invoked on transient errors",
+        description="Fallback LLM provider for transient errors of the primary one; without "
+        "its API key there is no fallback",
     )
     llm_fallback_model: str = Field(
         default="gpt-6-luna",
@@ -386,6 +387,11 @@ class Settings(BaseSettings):
         description="Longest question accepted by POST /query, in characters",
     )
     # Files: PDF, DOCX, HTML, Markdown and text (M2.4). Each is parsed in a process of its own.
+    uploads_enabled: bool = Field(
+        default=True,
+        description="Accept files (POST /ingest/files and /documents/preview). When false "
+        "they get 503; questions, answers and JSON text ingestion go on",
+    )
     extraction_max_file_bytes: int = Field(
         default=10 * 1024 * 1024,
         ge=1024,
@@ -402,12 +408,40 @@ class Settings(BaseSettings):
         "then the process is ended and the file refused",
     )
     extraction_max_memory_mb: int = Field(
-        default=1024,
+        default=192,
         ge=128,
-        description="Memory one extraction process may allocate (enforced on Linux)",
+        description="Memory one extraction process may allocate (enforced on Linux). Reports "
+        "of 130 pages need up to 128; OCR needs about 1024",
+    )
+    extraction_reserved_memory_mb: int = Field(
+        default=640,
+        ge=0,
+        description="Memory of the container kept for the service itself (embedding model, "
+        "requests, uploads). Extractions share the rest: if it is too small, fewer run at "
+        "once than configured",
+    )
+    extraction_max_blocks: int = Field(
+        default=50_000,
+        ge=1,
+        description="Most paragraphs, headings, lists and tables one file may have; each costs "
+        "the API about 1 KB of memory",
     )
     extraction_max_concurrent: int = Field(
-        default=2, ge=1, description="Files one API process extracts at the same time"
+        default=2,
+        ge=1,
+        description="Files one API process extracts at the same time. One tenant never takes "
+        "all of several places",
+    )
+    extraction_max_per_tenant: int = Field(
+        default=4,
+        ge=0,
+        description="Files of one tenant that are extracted or wait, per API process; further "
+        "uploads of that tenant get 429",
+    )
+    extraction_queue_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Longest wait of a file for its extraction to begin; then the upload gets 503",
     )
     extraction_max_waiting: int = Field(
         default=8,
