@@ -1,6 +1,7 @@
 """Small files made for the tests; reportlab and python-docx write what the parsers read."""
 
 import io
+import zipfile
 from collections.abc import Sequence
 from typing import Any
 
@@ -140,6 +141,22 @@ def handbook_docx() -> bytes:
             cell.text = value
     output = io.BytesIO()
     document.save(output)
+    return output.getvalue()
+
+
+def docx_with_empty_runs(count: int) -> bytes:
+    """The handbook with many empty text runs: small as a file, large once it is parsed."""
+    output = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(handbook_docx())) as source,
+        zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "word/document.xml":
+                filler = b"<w:p>" + b"<w:r/>" * count + b"</w:p>"
+                content = content.replace(b"<w:sectPr", filler + b"<w:sectPr", 1)
+            archive.writestr(name, content)
     return output.getvalue()
 
 

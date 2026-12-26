@@ -12,6 +12,7 @@ from typing import Any
 import docx
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from lxml import etree
 
 from ragforge.extraction.model import (
     ExtractedDocument,
@@ -121,7 +122,11 @@ def extract_docx(data: bytes, limits: ExtractionLimits) -> ExtractedDocument:
     _check_archive(data, limits)
     try:
         document = docx.Document(io.BytesIO(data))
+    except MemoryError:
+        raise
     except Exception as exc:
+        if getattr(exc, "code", None) == etree.ErrorTypes.ERR_NO_MEMORY:
+            raise MemoryError from exc  # libxml2 reports it like a syntax error
         raise ExtractionFailure("invalid", "The file is not a readable DOCX document.") from exc
     builder = LayoutBuilder(limits.max_chars)
     items: list[tuple[int, str]] = []

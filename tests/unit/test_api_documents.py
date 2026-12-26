@@ -1,6 +1,7 @@
 """File upload, preview and inspection endpoints and the documents command (M2.4)."""
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,18 +21,25 @@ from ragforge.cli import main as cli_main
 from ragforge.core.config import Settings, get_settings
 from ragforge.domain.exceptions import (
     DocumentExtractionError,
+    DocumentTooLargeError,
     ExtractionBusyError,
     ExtractionTimeoutError,
 )
 from ragforge.extraction.formats import detect_format, extract
 from ragforge.extraction.model import ExtractedDocument, ExtractionFailure, ExtractionLimits
+from ragforge.extraction.runner import build_extractor
 from ragforge.ports.catalog import BaseDocumentCatalog, ChunkView, DocumentSummary
 from ragforge.ports.extraction import BaseDocumentExtractor
 from ragforge.services.distributed_ingestion import (
     DistributedIngestReceipt,
     derive_collection_uuid,
 )
-from tests.document_files import HANDBOOK_HTML, handbook_pdf
+from tests.document_files import (
+    HANDBOOK_HTML,
+    docx_with_empty_runs,
+    handbook_docx,
+    handbook_pdf,
+)
 
 TENANT_A = UUID(int=0xA)
 TENANT_B = UUID(int=0xB)
@@ -189,6 +197,7 @@ def test_upload_refuses_unsafe_source_paths(
     [
         (DocumentExtractionError("Unsupported file type.", kind="unsupported"), 415),
         (DocumentExtractionError("Too many pages.", kind="too_large"), 413),
+        (DocumentTooLargeError("The document needs too much memory.", kind="too_large"), 413),
         (DocumentExtractionError("Protected by a password.", kind="encrypted"), 422),
         (ExtractionTimeoutError("Took too long."), 422),
         (ExtractionBusyError("Busy."), 503),
@@ -234,6 +243,23 @@ def test_preview_needs_a_key_and_reports_bad_files(client: TestClient) -> None:
     assert client.post(PREVIEW, params={"file_name": "a.txt"}, content=b"x").status_code == 401
     wrong = client.post(PREVIEW, params={"file_name": "a.pdf"}, content=b"x", headers=HEADERS_A)
     assert wrong.status_code == 415
+
+
+@pytest.mark.skipif(os.name == "nt", reason="kernel limits exist on POSIX only")
+def test_docx_beyond_the_memory_limit_is_too_large_not_unreadable(client: TestClient) -> None:
+    extractor = build_extractor(Settings(_env_file=None))  # separate process, production limit
+    client.app.dependency_overrides[get_document_extractor] = lambda: extractor  # type: ignore[attr-defined]
+    answers = [
+        client.post(PREVIEW, params={"file_name": "a.docx"}, content=content, headers=HEADERS_A)
+        for content in (
+            docx_with_empty_runs(12_000_000),
+            b"PK\x03\x04 broken",
+            handbook_docx(),
+        )
+    ]
+    assert [answer.status_code for answer in answers] == [413, 422, 200]
+    assert answers[0].json()["detail"] == "The document needs too much memory."
+    assert answers[1].json()["detail"] == "The file is not a readable DOCX document."
 
 
 def test_stored_documents_are_visible_to_their_tenant_only(client: TestClient) -> None:
