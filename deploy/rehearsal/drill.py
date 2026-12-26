@@ -165,4 +165,5 @@ COMMANDS = {
     "status": status,
     "slow-query": slow_query,
 }
-sys.exit(0 if COMMANDS[sys.argv[1]](*sys.argv[2:]) else 1)
+if __name__ == "__main__":
+    sys.exit(0 if COMMANDS[sys.argv[1]](*sys.argv[2:]) else 1)
