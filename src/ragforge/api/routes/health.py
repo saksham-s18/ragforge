@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
@@ -24,6 +25,7 @@ router = APIRouter(tags=["Health"])
 
 # Each dependency probe must answer within this many seconds to count as available.
 READINESS_PROBE_TIMEOUT_SECONDS = 2.0
+READINESS_CACHE_SECONDS = 1.0
 
 CheckStatus = Literal["ok", "unavailable", "not_configured"]
 # uploads: limited = fewer at once, or with less memory, than configured; unavailable = the
@@ -90,18 +92,7 @@ def _llm_fallback(settings: Settings, metrics: PipelineMetrics) -> FeatureStatus
     return "refused" if metrics.llm_fallback_available is False else "enabled"
 
 
-@router.get(
-    "/health/ready",
-    response_model=ReadinessResponse,
-    responses={503: {"model": ReadinessResponse}},
-)
-async def readiness_check(request: Request, response: Response) -> ReadinessResponse:
-    """Readiness: 200 only when every configured dependency answers, else 503.
-
-    PostgreSQL is checked when ``RAGFORGE_DATABASE_URL`` is configured (it is the source
-    of truth for tenant data); Qdrant is always checked (it serves dense retrieval).
-    """
-    settings = _resolve_settings(None, request)
+async def _checks(request: Request, settings: Settings) -> dict[str, CheckStatus]:
     checks: dict[str, CheckStatus] = {}
 
     if settings.database_url is None:
@@ -130,7 +121,36 @@ async def readiness_check(request: Request, response: Response) -> ReadinessResp
             checks["qdrant"] = await _probe("qdrant", store.ping)
         else:
             checks["qdrant"] = "not_configured"
+    return checks
 
+
+async def _current_checks(request: Request, settings: Settings) -> dict[str, CheckStatus]:
+    """Anybody may ask, so many questions at once cost one check of the dependencies."""
+    state = request.app.state
+    lock = getattr(state, "readiness_lock", None)
+    if lock is None:
+        lock = state.readiness_lock = asyncio.Lock()
+    async with lock:
+        known = getattr(state, "readiness", None)
+        if known is None or time.monotonic() - known[0] >= READINESS_CACHE_SECONDS:
+            checks = await _checks(request, settings)
+            known = state.readiness = (time.monotonic(), checks)
+    return dict(known[1])
+
+
+@router.get(
+    "/health/ready",
+    response_model=ReadinessResponse,
+    responses={503: {"model": ReadinessResponse}},
+)
+async def readiness_check(request: Request, response: Response) -> ReadinessResponse:
+    """Readiness: 200 only when every configured dependency answers, else 503.
+
+    PostgreSQL is checked when ``RAGFORGE_DATABASE_URL`` is configured (it is the source
+    of truth for tenant data); Qdrant is always checked (it serves dense retrieval).
+    """
+    settings = _resolve_settings(None, request)
+    checks = await _current_checks(request, settings)
     ready = all(status != "unavailable" for status in checks.values())
     if not ready:
         response.status_code = 503

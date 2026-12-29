@@ -346,7 +346,7 @@ class ApiCredentialService:
                     failure = ApiKeyAuthenticationError("tenant_inactive")
                     event = ApiCredentialEventType.AUTH_REJECTED_TENANT_INACTIVE
                 elif required_scope not in record.scopes:
-                    failure = ApiKeyAuthorizationError("scope")
+                    failure = ApiKeyAuthorizationError("scope", record.tenant_id)
                     event = ApiCredentialEventType.AUTH_REJECTED_SCOPE
                 else:
                     await uow.credentials.touch_last_used(

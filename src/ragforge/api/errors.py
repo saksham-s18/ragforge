@@ -1,6 +1,7 @@
 """Canonical domain-to-HTTP exception mapping for the FastAPI delivery layer."""
 
 import logging
+import math
 
 from fastapi import status
 
@@ -16,6 +17,7 @@ from ragforge.domain.exceptions import (
     EmbeddingError,
     EmbeddingModelNotFoundError,
     LLMAuthenticationError,
+    LLMBudgetExceededError,
     LLMConfigurationError,
     LLMError,
     LLMInvalidRequestError,
@@ -179,6 +181,8 @@ _RETRY_AFTER = {"tenant_busy": 10, "busy": 10, "queue_timeout": 30, "unavailable
 
 def retry_headers(exc: RAGForgeError) -> dict[str, str]:
     """``Retry-After`` for refusals that only lack of capacity caused."""
+    if isinstance(exc, LLMBudgetExceededError):
+        return {"Retry-After": str(max(1, math.ceil(exc.retry_after)))}
     seconds = _RETRY_AFTER.get(exc.kind) if isinstance(exc, DocumentExtractionError) else None
     return {} if seconds is None else {"Retry-After": str(seconds)}
 
@@ -189,6 +193,10 @@ def map_domain_exception(exc: RAGForgeError) -> tuple[int, str]:
         # These messages are written for the sender and never quote the document.
         code = _EXTRACTION_STATUS.get(exc.kind, status.HTTP_422_UNPROCESSABLE_CONTENT)
         return code, exc.message
+    if isinstance(exc, LLMBudgetExceededError):
+        if exc.scope == "tenant":
+            return 429, "The daily budget of this tenant for generated answers is used up."
+        return 503, "Generated answers are unavailable until tomorrow (UTC)."
     for exc_type, status_code, detail in _EXCEPTION_MAPPINGS:
         if isinstance(exc, exc_type):
             return status_code, detail

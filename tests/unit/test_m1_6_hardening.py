@@ -5,6 +5,7 @@ reconstruction decisions, readiness reporting and periodic metrics logging. The
 database-level guards and the live interleavings are in the M1.6 integration suite.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -206,6 +207,28 @@ def _app(*, database: bool, store: Callable[[], QdrantVectorStore], uow: Any = N
     if uow is not None:
         app.dependency_overrides[get_uow_factory] = lambda: uow
     return app
+
+
+async def test_many_readiness_questions_cost_one_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ragforge.api.routes import health
+
+    class Counting(QdrantVectorStore):
+        pings = 0
+
+        async def ping(self) -> None:
+            Counting.pings += 1
+            await asyncio.sleep(0.05)
+
+    store = Counting(
+        client=AsyncQdrantClient(location=":memory:"), collection_name="r", dimension=8
+    )
+    app = _app(database=False, store=lambda: store)
+    answers = await asyncio.gather(*(_ready(app) for _ in range(50)))
+    assert {status for status, _ in answers} == {200}
+    assert Counting.pings == 1  # anybody may ask, without a key
+    monkeypatch.setattr(health, "READINESS_CACHE_SECONDS", 0.0)
+    await _ready(app)
+    assert Counting.pings == 2
 
 
 async def test_readiness_ok_when_dependencies_answer() -> None:

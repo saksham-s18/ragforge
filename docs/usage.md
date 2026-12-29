@@ -69,6 +69,7 @@ must not grow with customers.
 | `ragforge_database_size_bytes`, `ragforge_database_connections`, `ragforge_database_max_connections` | none |
 | `ragforge_backup_last_success_timestamp_seconds`, `ragforge_backup_last_size_bytes` | none; only with `RAGFORGE_BACKUP_STATUS_FILE` |
 | `ragforge_llm_primary_paused`, `ragforge_llm_fallback_available` | none; only with a fallback |
+| `ragforge_llm_budget_used_ratio`, `ragforge_llm_budget_refused_total` | none; scope. Only with a [budget](capacity.md#cost) |
 | `ragforge_model_input_tokens_total`, `ragforge_model_output_tokens_total`, `ragforge_model_cost_usd_total`, `ragforge_model_calls_without_price_total` | see `/metrics` |
 
 ### Finding one request

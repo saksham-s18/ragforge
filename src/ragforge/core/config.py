@@ -180,6 +180,20 @@ class Settings(BaseSettings):
             "of 2026-12-25; calls to a model without a price are counted separately"
         ),
     )
+    llm_daily_budget_usd: float = Field(
+        default=0.0,
+        ge=0.0,
+        description=(
+            "Most that generated answers may cost per day (UTC), all tenants together, by "
+            "RAGFORGE_LLM_PRICES; then questions get 503 until midnight. 0: no limit. Needs usage "
+            "tracking. With several API processes it can be passed by what they spend in 30 seconds"
+        ),
+    )
+    tenant_llm_daily_budget_usd: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="The same limit for each tenant (429 until midnight UTC). 0: no limit",
+    )
     usage_tracking_enabled: bool = Field(
         default=True,
         description=(
@@ -447,6 +461,12 @@ class Settings(BaseSettings):
         default=8,
         ge=0,
         description="Files that may wait for extraction; further uploads get 503",
+    )
+    extraction_sandbox: Literal["auto", "required"] = Field(
+        default="auto",
+        description="Each extraction process is cut off from files, network and other processes "
+        "by the Linux kernel (Landlock and seccomp). Where the kernel cannot: auto extracts "
+        "without that protection and logs a warning, required refuses files with 503",
     )
     ocr_enabled: bool = Field(
         default=False,
@@ -839,6 +859,16 @@ class Settings(BaseSettings):
                     "or set RAGFORGE_ALLOW_STATIC_API_KEYS=true for a temporary transition."
                 )
         return self
+
+    def llm_models_without_price(self) -> list[str]:
+        """Models that would be asked and have no entry in ``llm_prices``."""
+        fallback = (self.llm_fallback_provider or "").strip().lower()
+        keys = {"openai": self.openai_api_key, "groq": self.groq_api_key}
+        used = [f"{self.llm_provider.strip().lower()}/{self.llm_model}"]
+        if unwrap_secret(keys.get(fallback)) is not None:
+            used.append(f"{fallback}/{self.llm_fallback_model}")
+        known = {name.casefold() for name in self.llm_prices}
+        return [name for name in used if name.casefold() not in known]
 
 
 def is_production_like(env: str) -> bool:

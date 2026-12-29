@@ -22,6 +22,11 @@ route:
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 5m
+    # One channel is broken and nobody knows which: this one goes to both.
+    - matchers: [alertname = "RagforgeAlertDeliveryFailed"]
+      receiver: ticket
+      group_wait: 0s
+      continue: true
     - matchers: [severity = "page"]
       receiver: page
       group_wait: 10s

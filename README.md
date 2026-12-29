@@ -100,6 +100,14 @@ Grounded Answer + Application-Managed Source References
 
 All of this was rehearsed on one machine with a simulated LLM, not in a production environment.
 
+## Security and Production Readiness (M2.8)
+
+- **[Security review](docs/security.md)**: trust boundaries, findings, known vulnerabilities of the image.
+- **Sandbox** for uploaded files: the parser reaches neither secrets nor the network.
+- **[Daily LLM budgets](docs/capacity.md#cost)** for the deployment and per tenant.
+- **Checks for the operator**: `ragforge ops tls`, `ragforge ops llm`, `deploy/test_alerts.sh`.
+- **[Checklist](docs/production-readiness.md)** of what is still to be shown on the real host.
+
 ```bash
 ragforge documents inspect report.pdf      # what would be stored, without storing it
 curl -X POST "http://localhost:8000/api/v1/ingest/files?source_path=report.pdf" \

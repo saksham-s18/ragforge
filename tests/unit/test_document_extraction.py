@@ -470,6 +470,7 @@ def test_child_reports_missing_memory_without_needing_more(
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(header.encode() + b"\n<p>x")))
     monkeypatch.setattr(sys, "stdout", stdout)
     monkeypatch.setattr(child, "_restrict", lambda limits: None)  # would restrict this process
+    monkeypatch.setattr(child, "_isolate", lambda required: True)
     monkeypatch.setattr(child, "extract", no_memory)
     monkeypatch.setattr(child.json, "dumps", no_memory)
     assert child.main() == 0

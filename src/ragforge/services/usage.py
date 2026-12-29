@@ -9,7 +9,7 @@ planning, not for invoices.
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 
@@ -54,6 +54,8 @@ class UsageRecorder:
         self._flushing = asyncio.Lock()
         self._compacted: datetime | None = None
         self._task: asyncio.Task[None] | None = None
+        # Told after every periodic write, whether it succeeded or not.
+        self.after_flush: Callable[[], Awaitable[None]] | None = None
         metrics.set_usage_listener(self.observe)
 
     @classmethod
@@ -115,6 +117,14 @@ class UsageRecorder:
 
     async def flush(self) -> int:
         """Write what was counted; on failure it is kept for the next time."""
+        return await self._flush() or 0
+
+    async def write(self) -> bool:
+        """Whether everything counted until now is in the store."""
+        return await self._flush() is not None
+
+    async def _flush(self) -> int | None:
+        """Rows written, or None if the store is unavailable."""
         async with self._flushing:
             with self._lock:
                 batch, self._pending = self._pending, {}
@@ -132,7 +142,7 @@ class UsageRecorder:
                     type(exc).__name__,
                     self.pending_rows,
                 )
-                return 0
+                return None
             return len(batch)
 
     async def compact_if_due(self) -> None:
@@ -156,6 +166,8 @@ class UsageRecorder:
         while True:
             await asyncio.sleep(interval_seconds)
             await self.flush()
+            if self.after_flush is not None:
+                await self.after_flush()
             await self.compact_if_due()
 
     def start(self, interval_seconds: float) -> None:

@@ -20,6 +20,14 @@ fi
 : "${RAGFORGE_SMOKE_API_KEY:?key of the smoke-test tenant}" "${RAGFORGE_SMOKE_METRICS_TOKEN:?}"
 export RAGFORGE_IMAGE=$image COMPOSE_FILE=${COMPOSE_FILE:-compose.production.yml}
 state=${RAGFORGE_STATE_FILE:-.deployed-image}
+
+# Two deployments at once would each take the other's image for the previous one.
+if command -v flock >/dev/null; then
+  exec 9>"$state.lock"
+  flock -n 9 || { echo "Another deployment is running." >&2; exit 3; }
+else
+  echo "Without 'flock' nothing prevents a second deployment at the same time." >&2
+fi
 previous=$(cat "$state" 2>/dev/null || true)
 
 start() { docker compose up -d --wait --wait-timeout 180 api publisher indexer; }

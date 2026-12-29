@@ -9,12 +9,13 @@ drill.py slow-query             one query that takes several seconds succeeds
 drill.py llm NAME MODE          provider NAME behaves like MODE from now on (llm_stub.py)
 drill.py answers NAME N SECS    N questions at once are answered by NAME, each within SECS
 drill.py unanswered CODE        a question gets this error and no answer
+drill.py exhausted MOST          questions are answered until the budget ends, at most MOST
 drill.py calls NAME MIN MAX     how often NAME was asked since its last MODE
 drill.py back NAME SECS         answers come from NAME again within SECS
 drill.py backup-age SECONDS     the last backup is known and not older than SECONDS
 drill.py gauge NAME VALUE       a metric has this value
 drill.py alert CHANNEL TEXT.. SECS  one message with all these texts arrives within SECS
-drill.py alerts-once CHANNEL..  no message arrived twice
+drill.py alerts-once CHANNEL..  no message arrived twice in a channel
 drill.py replicas COUNT LIMIT   COUNT API containers together admit LIMIT requests per minute
 """
 
@@ -203,6 +204,16 @@ def unanswered(expected):
     return code == int(expected)
 
 
+def exhausted(most):
+    for answered in range(int(most) + 1):
+        code, body = call("POST", "/api/v1/query", {"question": "Which volcano is active?"})
+        if code != 200:
+            print(f"HTTP {code} after {answered} answers: {body}")
+            return answered > 0 and code == 503 and "tomorrow" in body
+    print("the budget did not end")
+    return False
+
+
 def calls(name, least, most):
     count = stub("/calls").get(name, 0)
     print(f"{name} was asked {count} times")
@@ -252,7 +263,7 @@ def alert(channel, *texts):
 
 def alerts_once(*channels):
     sent = Counter(
-        attachment["title"] + attachment["text"]
+        f"{channel}: {attachment['title']} {attachment['text']}"
         for channel in channels
         for message in stub(f"/alerts/{channel}")
         for attachment in message["attachments"]
@@ -292,6 +303,7 @@ COMMANDS = {
     "llm": llm,
     "answers": answers,
     "unanswered": unanswered,
+    "exhausted": exhausted,
     "calls": calls,
     "back": back,
     "backup-age": backup_age,

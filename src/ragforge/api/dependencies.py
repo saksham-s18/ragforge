@@ -72,6 +72,7 @@ from ragforge.services.distributed_ingestion import (
     EmbeddingSpaceProvisioning,
 )
 from ragforge.services.indexing import IndexingService
+from ragforge.services.llm_budget import LLMBudget
 from ragforge.services.llm_router import LLMRouter
 from ragforge.services.prompt import build_prompt_builder
 from ragforge.services.rag import RAGGenerationService
@@ -573,11 +574,16 @@ def get_rag_service(
     fallback_provider = get_fallback_llm_provider(app_settings, request=request)
     reranker = get_reranker(app_settings, request=request)
 
+    budget = getattr(request.app.state, "llm_budget", None) if request is not None else None
+    if request is not None and budget is None:
+        # The application sets it at startup; an answer without the limit would be worse than none.
+        LLMBudget.from_settings(app_settings, None, None, None)
     llm_router = LLMRouter(
         primary_provider=primary_provider,
         fallback_provider=fallback_provider,
         metrics=get_metrics(request) if request is not None else None,
         prices=LLMPrices(app_settings.llm_prices),
+        budget=budget,
     )
     service = RAGGenerationService(
         retrieval_service=retrieval_service,
@@ -822,8 +828,11 @@ def start_usage_recorder(request: Request) -> UsageRecorder | None:
         or settings.database_url is None
         or get_uow_factory in request.app.dependency_overrides  # test wiring without an engine
     ):
+        LLMBudget.from_settings(settings, None, None, None)  # refuses to start with a limit
         return None
-    recorder = UsageRecorder.from_settings(settings, get_usage_store(request), get_metrics(request))
+    store, metrics = get_usage_store(request), get_metrics(request)
+    recorder = UsageRecorder.from_settings(settings, store, metrics)
+    request.app.state.llm_budget = LLMBudget.from_settings(settings, recorder, store, metrics)
     recorder.start(settings.usage_flush_seconds)
     return recorder
 

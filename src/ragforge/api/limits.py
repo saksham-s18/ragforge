@@ -326,6 +326,9 @@ class RequestLimiter:
         self._auth_failures = TokenBuckets(
             share(settings.rate_limit_auth_failures_per_minute), clock=clock
         )
+        self._denied = TokenBuckets(
+            share(settings.rate_limit_auth_failures_per_minute), clock=clock
+        )
         self._max_concurrent = share(settings.max_concurrent_queries_per_tenant)
         self._in_flight: dict[UUID, int] = {}
         # Digests of keys that recently authenticated. Clients can share an address (NAT,
@@ -339,6 +342,16 @@ class RequestLimiter:
             scope, self._other
         )
         wait = bucket.take(tenant_id)
+        if wait > 0:
+            raise too_many_requests("Rate limit exceeded; retry later.", wait)
+
+    def check_denied(self, tenant_id: UUID) -> None:
+        """Count a request whose key lacks the scope, or raise 429.
+
+        Each of them costs a database lookup. They have a limit of their own: a key that may
+        only read must not use up what the tenant's other keys need.
+        """
+        wait = self._denied.take(tenant_id)
         if wait > 0:
             raise too_many_requests("Rate limit exceeded; retry later.", wait)
 

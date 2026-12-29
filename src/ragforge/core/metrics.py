@@ -142,6 +142,9 @@ class PipelineMetrics:
     # Whether the primary provider failed so often that the fallback answers (None: there is
     # no fallback).
     llm_primary_paused: bool | None = None
+    # Part of today's LLM budget that is spent (None: no budget), and calls it refused.
+    llm_budget_used_ratio: float | None = None
+    llm_budget_refused_total: dict[str, int] = field(default_factory=dict)
     # Authentication outcomes. Deliberately unlabelled by tenant or key: global metrics
     # must not reveal which tenants exist or how active they are.
     api_auth_success_total: int = 0
@@ -272,6 +275,14 @@ class PipelineMetrics:
         with self._lock:
             self.llm_primary_paused = paused
 
+    def set_llm_budget_used(self, ratio: float) -> None:
+        with self._lock:
+            self.llm_budget_used_ratio = round(ratio, 6)
+
+    def inc_llm_budget_refused(self, scope: str) -> None:
+        with self._lock:
+            self.llm_budget_refused_total[scope] = self.llm_budget_refused_total.get(scope, 0) + 1
+
     def observe_extraction(self, seconds: float, outcome: str, peak_memory_bytes: int = 0) -> None:
         with self._lock:
             self.extraction_peak_memory_bytes = max(
@@ -386,6 +397,8 @@ class PipelineMetrics:
                 "llm_fallback_total": dict(self.llm_fallback_total),
                 "llm_fallback_available": self.llm_fallback_available,
                 "llm_primary_paused": self.llm_primary_paused,
+                "llm_budget_used_ratio": self.llm_budget_used_ratio,
+                "llm_budget_refused_total": dict(self.llm_budget_refused_total),
                 "usage_flush_failures_total": self.usage_flush_failures_total,
                 "usage_dropped_total": self.usage_dropped_total,
                 "api_auth_success_total": self.api_auth_success_total,

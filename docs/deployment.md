@@ -38,7 +38,9 @@ request limits. Kubernetes adds nothing this design needs.
 | Client authentication, scopes, tenant isolation | yes | |
 | Rate limits, quotas, request size and time limits | yes; tenant limits hold for all API containers together | connection flood and DDoS protection. Bodies are received before the caller is authenticated (files after it): anonymous clients can occupy the 8 places for requests above 64 KiB, never the memory |
 | TLS to clients | | reverse proxy |
-| TLS to PostgreSQL, Qdrant, Kafka | refuses to start without it | certificates, servers that reject plain connections |
+| TLS to PostgreSQL, Qdrant, Kafka | refuses to start without it; `ragforge ops tls` shows issuer and expiry | certificates and their renewal, servers that reject plain connections |
+| LLM spending | daily budgets, from estimated prices | a limit in the account of the provider |
+| Hostile files | parsed in a [sandbox](security.md#files) | Linux 5.13 or newer |
 | Least-privilege database access | [roles.sql](../deploy/postgres/roles.sql) | separate administrator credentials |
 | Network access to PostgreSQL, Qdrant, Kafka | | firewall or private network: only the application host |
 | Secrets | read from files, never logged | storage, access control, rotation |
@@ -89,10 +91,17 @@ With one broker, everything works, but a broker loss needs the
    asks for it, checks the citation, deletes it and checks that it is gone. This is also
    the only step that proves the LLM key and model name work: check in its output that the
    answer came from the primary provider, not from the fallback.
+   Then check certificates and LLM providers. The second command costs less than a cent, and only
+   shows the most it can cost without `--execute`:
+
+   ```bash
+   compose run --rm ops ragforge ops tls
+   compose run --rm ops ragforge ops llm --execute --max-cost-usd 0.05
+   ```
 6. **Reverse proxy.** Terminate TLS, forward to `127.0.0.1:8000`, limit connections per
    address, and allow bodies up to `RAGFORGE_MAX_REQUEST_BODY_BYTES`. Set
    `RAGFORGE_TRUSTED_PROXIES` to the proxy's address as the container sees it. Do not
-   expose `/metrics`.
+   expose `/metrics` and `/health/ready`.
 7. **Monitoring.** [compose.monitoring.yml](../deploy/compose.monitoring.yml) runs Prometheus and
    Alertmanager. Create two chat webhooks, one for the channel that wakes somebody up
    (`alert_page_url`) and one that is read on working days (`alert_ticket_url`), and a check at an
@@ -100,9 +109,10 @@ With one broker, everything works, but a broker loss needs the
    call every 5 minutes). Set the daily cost in `prometheus/alerts.yml` (`CHANGE-ME`). Change these
    files in your repository, not on the server: the release workflow overwrites them there. Then
    `docker compose up -d --wait prometheus alertmanager` and send a
-   [test alert](operations.md#monitoring): only a message that arrived proves the setup.
+   [test alert](operations.md#alert-delivery): only a message that arrived proves the setup.
 8. **Backups.** Set them up and restore one before the first real document
    ([procedure](operations.md#backup)).
+9. **Approval.** Go through [production-readiness.md](production-readiness.md).
 
 The files are combined with `COMPOSE_FILE`, which `deploy.sh` respects, for example
 `export COMPOSE_FILE=compose.production.yml:compose.backup.yml:compose.monitoring.yml`.
@@ -115,7 +125,7 @@ export RAGFORGE_SMOKE_API_KEY=... RAGFORGE_SMOKE_METRICS_TOKEN=...
 bash deploy/deploy.sh REGISTRY/ragforge@sha256:DIGEST
 ```
 
-The script checks the configuration, makes a backup if the schema will change (only with
+The script refuses to run twice at the same time, checks the configuration, makes a backup if the schema will change (only with
 `compose.backup.yml`), migrates, starts the new containers, waits until they
 are healthy and runs the smoke test. If the new image does not start or fails the smoke
 test, the previous image is started again and the script ends with an error. The API is
@@ -174,6 +184,12 @@ one container nothing changes. If you run several, set `RAGFORGE_API_REPLICAS`, 
 the whole limit. A slow primary LLM provider is no longer asked twice when there is a fallback. The
 image has Python 3.14 and no longer contains `perl`, `mount` or `login`.
 
+M2.8 needs no migration. New in `production.env`: `RAGFORGE_EXTRACTION_SANDBOX=required` (first check
+that the host has Linux 5.13 or newer) and `RAGFORGE_LLM_DAILY_BUDGET_USD`. The API does not start with
+a budget for a model that has no price. The image no longer contains `bash`, `tar`, `cp`, `sed` or
+SQLite; use `sh`, and `docker compose cp` for files. Rebuild the backup image, restart Prometheus and
+Alertmanager as above, and keep the checksums that backups print from now on.
+
 Before an update from M1.8 or older, set the new required settings (`config check` lists
 them): TLS modes, Qdrant key, metrics token, and `RAGFORGE_RATE_LIMIT_*` or quotas if the
 defaults are too low for an existing tenant.
@@ -184,8 +200,8 @@ defaults are too low for an existing tenant.
   shell checks; dependency vulnerabilities and a secret scan of the history; the live
   suite against PostgreSQL, Qdrant and Kafka; image build, image scan, and the full
   deployment rehearsal with all recovery drills.
-- `.github/workflows/release.yml`, by hand for one commit: refuses a commit without
-  successful CI, builds, scans, pushes to the GitHub registry with SBOM and provenance, and
+- `.github/workflows/release.yml`, by hand for one commit: refuses a commit that is
+  not merged or has no successful CI, builds, scans, pushes to the GitHub registry with SBOM and provenance, and
   prints the digest. The deploy job is prepared but disabled. To enable it: create the
   environment `production` with required reviewers, add the secrets `DEPLOY_SSH_KEY`,
   `DEPLOY_SSH_KNOWN_HOSTS` and `DEPLOY_SSH_TARGET`, set `DEPLOY_ENABLED=true`.
@@ -200,6 +216,10 @@ Qdrant and Kafka with verified TLS and authentication, then runs every recovery 
 hostile and too many files to the production image and measures its memory. The rehearsal needs
 2.5 GB of free memory in Docker, because the API gets the 1 GB of production, and no credentials.
 `REHEARSAL_PREVIOUS_IMAGE=IMAGE` also deploys that release first and updates from it.
+
+`bash deploy/rehearsal/public_tls.sh` complements it: the rehearsal has a CA of its own, this script
+connects every client of both images to public servers with good, expired, foreign and self-signed
+certificates. It needs the Internet and sends no data.
 
 **What it does not prove.** Everything runs on one machine: the LLM providers and alert channels are
 stubs, there is one Kafka broker, the database is small, and no reverse proxy, firewall, disk

@@ -2,11 +2,14 @@ import asyncio
 import logging
 import time
 
+from ragforge.core.context import current_context
 from ragforge.core.metrics import PipelineMetrics
 from ragforge.core.pricing import LLMPrices
 from ragforge.domain.exceptions import (
     AllLLMProvidersFailedError,
     LLMAuthenticationError,
+    LLMBudgetExceededError,
+    LLMConfigurationError,
     LLMError,
     LLMRateLimitError,
     LLMTimeoutError,
@@ -14,6 +17,7 @@ from ragforge.domain.exceptions import (
 )
 from ragforge.domain.models import GenerationRequest, GenerationResponse
 from ragforge.ports.llm import BaseLLMProvider
+from ragforge.services.llm_budget import LLMBudget
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +58,7 @@ class LLMRouter:
         *,
         metrics: PipelineMetrics | None = None,
         prices: LLMPrices | None = None,
+        budget: LLMBudget | None = None,
     ) -> None:
         """Initialize the router with primary and optional fallback providers.
 
@@ -62,8 +67,10 @@ class LLMRouter:
             fallback_provider: Optional backup LLM provider adapter (e.g. OpenAILLMProvider).
             metrics: Recorder of latency, tokens and estimated cost of every model call.
             prices: Prices of the models; calls to others count as "without price".
+            budget: Daily spending limits; a call that could pass one is not made.
         """
         self._metrics = metrics
+        self._budget = budget
         self._prices = prices or LLMPrices()
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
@@ -156,15 +163,48 @@ class LLMRouter:
             return getattr(exc, "is_fallback_eligible", False)
         return False
 
+    def _most(self, provider: BaseLLMProvider, model: str, request: GenerationRequest) -> int:
+        """The most a call can cost: a token per two bytes of prompt, and every output token."""
+        size = len(request.prompt.encode()) + len((request.system_prompt or "").encode())
+        output = request.max_tokens or getattr(provider, "max_tokens", None) or 8192
+        cost = self._prices.cost_nano_usd(provider.provider_name, model, size // 2 + 100, output)
+        if cost is None:
+            raise LLMConfigurationError(
+                f"The model '{model}' has no price, which a daily LLM budget needs.",
+                provider=provider.provider_name,
+            )
+        # Without a fallback the client library repeats a call once.
+        return cost if self.fallback_provider is not None else 2 * cost
+
     async def _call(
         self, provider: BaseLLMProvider, request: GenerationRequest
     ) -> GenerationResponse:
-        """One model call, measured whether it succeeds or not."""
+        """One model call, within the budget and measured whether it succeeds or not."""
+        name = provider.provider_name
+        model = str(request.model or getattr(provider, "model", None) or "unknown")
+        if self._budget is None or name == "none":
+            return await self._measured(provider, request, name, model, None)
+        context = current_context()
+        most = self._most(provider, model, request)
+        reservation = await self._budget.reserve(context.tenant_id if context else None, most)
+        spent = [most]  # what counts if the call ends in a way nobody expected
+        try:
+            return await self._measured(provider, request, name, model, spent)
+        finally:
+            self._budget.settle(reservation, spent[0])
+
+    async def _measured(
+        self,
+        provider: BaseLLMProvider,
+        request: GenerationRequest,
+        name: str,
+        model: str,
+        spent: list[int] | None,
+    ) -> GenerationResponse:
+        """``spent``: holds the most the call can cost, and afterwards what it did cost."""
         if self._metrics is None:
             return await provider.generate(request)
         started = time.perf_counter()
-        name = provider.provider_name
-        model = str(request.model or getattr(provider, "model", None) or "unknown")
         outcome, tokens, cost = "error", (0, 0), 0 if name == "none" else None
         try:
             response = await provider.generate(request)
@@ -176,6 +216,8 @@ class LLMRouter:
         except LLMError as exc:
             # Refused calls are not billed; a timeout may have been. An empty answer is.
             outcome, cost = _failure(exc), 0
+            if spent is not None and isinstance(exc, LLMTimeoutError):
+                cost = spent[0]
             if exc.usage is not None:
                 tokens = (exc.usage.prompt_tokens, exc.usage.completion_tokens)
                 cost = self._prices.cost_nano_usd(name, model, *tokens)
@@ -184,6 +226,9 @@ class LLMRouter:
             outcome = "cancelled"
             raise
         finally:
+            if spent is not None:
+                # Unknown (cancelled, or an answer without token counts): the most it can be.
+                cost = spent[0] = spent[0] if cost is None else cost
             self._metrics.observe_operation(
                 "verification" if request.metadata.get("purpose") else "generation",
                 time.perf_counter() - started,
@@ -213,6 +258,8 @@ class LLMRouter:
         if self._pause_primary() and (fallback := self._usable_fallback()) is not None:
             try:
                 return await self._ask_fallback(fallback, request)
+            except LLMBudgetExceededError:
+                raise
             except Exception as exc:
                 fallback_exc = exc  # the paused provider is better than no answer
 
@@ -220,6 +267,8 @@ class LLMRouter:
             response = await self._call(self.primary_provider, request)
             self._primary_answered()
             return response
+        except LLMBudgetExceededError:
+            raise
         except Exception as primary_exc:
             eligible = self.is_fallback_eligible(primary_exc)
             if eligible:
@@ -238,6 +287,8 @@ class LLMRouter:
                 )
                 try:
                     return await self._ask_fallback(fallback, request)
+                except LLMBudgetExceededError:
+                    raise
                 except Exception as exc:
                     fallback_exc = exc
             assert self.fallback_provider is not None
@@ -254,6 +305,8 @@ class LLMRouter:
         name = fallback.provider_name
         try:
             response = await self._call(fallback, request)
+        except LLMBudgetExceededError:
+            raise  # it was not asked
         except Exception as exc:
             self._fallback_failed(name, exc)
             logger.error("Fallback provider '%s' also failed: %s", name, exc)

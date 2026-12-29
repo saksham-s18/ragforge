@@ -191,8 +191,31 @@ groups:
           action: "add the price of the model to RAGFORGE_LLM_PRICES"
           runbook: docs/operations.md#llm-cost
 
+      - alert: RagforgeLlmBudgetLow
+        expr: max(ragforge_llm_budget_used_ratio) > 0.8
+        labels: { severity: ticket }
+        annotations:
+          summary: More than 80 % of today's LLM budget is spent
+          action: "ragforge usage tenants --days 1 shows who; raise the budget or limit that tenant"
+          runbook: docs/operations.md#llm-cost
+      - alert: RagforgeLlmBudgetExhausted
+        # The last calls are refused a little earlier: each reserves the most it can cost.
+        expr: max(ragforge_llm_budget_used_ratio) > 0.98
+        labels: { severity: page }
+        annotations:
+          summary: Today's LLM budget is spent; questions get no answers until midnight UTC
+          action: "decide: raise RAGFORGE_LLM_DAILY_BUDGET_USD and restart the API, or wait"
+          runbook: docs/operations.md#llm-cost
+
   - name: ragforge-monitoring
     rules:
+      - alert: RagforgeAlertDeliveryFailed
+        expr: sum by (integration) (increase(alertmanager_notifications_failed_total[15m])) > 0
+        labels: { severity: page }
+        annotations:
+          summary: Alertmanager cannot deliver messages to one of its channels
+          action: "docker compose logs alertmanager names the receiver; then deploy/test_alerts.sh"
+          runbook: docs/operations.md#alert-delivery
       # Always firing. Alertmanager passes it to an outside service that raises the alarm when
       # it stops: only so is a dead Prometheus, Alertmanager or host noticed.
       - alert: RagforgeWatchdog

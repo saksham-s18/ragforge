@@ -1,7 +1,7 @@
 """The process that parses one untrusted file: ``python -m ragforge.extraction.child``.
 
 Reads one JSON line (format and limits) and the file from standard input, writes one JSON
-object to standard output. Resource limits are set before any parser is imported.
+object to standard output. Resource limits and the sandbox are set before any parser is imported.
 """
 
 import ctypes
@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from ragforge.domain.enums import MimeType
+from ragforge.extraction import sandbox
 from ragforge.extraction.formats import extract
 from ragforge.extraction.model import ExtractionFailure, ExtractionLimits
 
@@ -57,6 +58,18 @@ def _restrict(limits: ExtractionLimits) -> None:
     api.setrlimit(api.RLIMIT_CORE, (0, 0))
 
 
+def _isolate(required: bool) -> bool:
+    """Keep what a crafted file may start away from secrets and network; False if it must not run.
+
+    The interpreter and its packages stay readable: parsers are imported afterwards.
+    """
+    try:
+        sandbox.restrict([path for path in sys.path if path])
+    except sandbox.SandboxUnavailableError:
+        return not required  # the service reported it at its start
+    return True
+
+
 def _peak_memory() -> int:
     """Most memory this process held, in bytes; 0 where the system does not say.
 
@@ -82,9 +95,12 @@ def main() -> int:
     if "parent" in header:
         _subordinate(int(header["parent"]))
     _restrict(limits)
+    isolated = _isolate(bool(header.get("sandbox_required")))
     # Libraries may print; standard output carries only the result.
     output, sys.stdout = sys.stdout.buffer, sys.stderr
     try:
+        if not isolated:
+            raise ExtractionFailure("unavailable", "Files cannot be processed on this server.")
         result = extract(stream.read(), MimeType(header["mime"]), limits)
         text = result.model_dump_json().encode("utf-8", "replace")
         payload = b'{"peak_memory_bytes":%d,"result":' % _peak_memory() + text + b"}"

@@ -73,7 +73,7 @@ jobs:
 
       - name: Shell scripts and compose files
         run: |
-          shellcheck deploy/deploy.sh deploy/rehearsal/*.sh deploy/backup/backup.sh
+          shellcheck deploy/*.sh deploy/rehearsal/*.sh deploy/backup/backup.sh
           docker compose -f docker-compose.yml config --quiet
           mkdir -p /tmp/secrets
           RAGFORGE_IMAGE=x@sha256:0 RAGFORGE_ENV_FILE=./production.env.example \
@@ -108,7 +108,7 @@ jobs:
           uv export --frozen --all-extras --no-emit-project --quiet -o /tmp/requirements.txt
           # CVE-2026-137940 (Pillow, no fixed release yet): needs ImageMath on a crafted image.
           # Pillow is installed for FastEmbed and pdfplumber. RAGForge never calls ImageMath, and
-          # uploaded files are parsed in a child process without secrets.
+          # uploaded files are parsed in a sandbox (docs/security.md, Image).
           uvx pip-audit@2.10.1 --require-hashes --disable-pip -r /tmp/requirements.txt \
             --ignore-vuln CVE-2026-137940
       - name: Secrets in the history

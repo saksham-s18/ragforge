@@ -121,6 +121,7 @@ _LABELLED = {
     "extractions_total": "outcome",
     "uploads_rejected_total": "reason",
     "llm_fallback_total": "outcome",
+    "llm_budget_refused_total": "scope",
 }
 
 

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from ragforge.api.dependencies import get_api_credential_service, get_rag_service
-from ragforge.api.errors import map_domain_exception
+from ragforge.api.errors import map_domain_exception, retry_headers
 from ragforge.api.limits import RequestLimiter
 from ragforge.api.security import authenticate_request, effective_settings, request_limiter
 from ragforge.api.validation import single_line_text, storable_text
@@ -209,6 +209,7 @@ async def query_documents(
         raise HTTPException(
             status_code=status_code,
             detail=detail,
+            headers=retry_headers(exc),
         ) from exc
     except HTTPException:
         raise
