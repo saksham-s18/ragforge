@@ -6,17 +6,31 @@ drill.py facts PREFIX           every fact is found by meaning, and cited
 drill.py isolated PREFIX        no fact of PREFIX is visible to this key
 drill.py status CODE            a query answers with this HTTP status
 drill.py slow-query             one query that takes several seconds succeeds
+drill.py llm NAME MODE          provider NAME behaves like MODE from now on (llm_stub.py)
+drill.py answers NAME N SECS    N questions at once are answered by NAME, each within SECS
+drill.py unanswered CODE        a question gets this error and no answer
+drill.py calls NAME MIN MAX     how often NAME was asked since its last MODE
+drill.py back NAME SECS         answers come from NAME again within SECS
+drill.py backup-age SECONDS     the last backup is known and not older than SECONDS
+drill.py gauge NAME VALUE       a metric has this value
+drill.py alert CHANNEL TEXT.. SECS  one message with all these texts arrives within SECS
+drill.py alerts-once CHANNEL..  no message arrived twice
+drill.py replicas COUNT LIMIT   COUNT API containers together admit LIMIT requests per minute
 """
 
 import json
 import os
+import socket
 import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 API = os.environ.get("DRILL_API", "http://api:8000")
+STUB = "http://llm:8080"
 KEY = os.environ.get("DRILL_KEY", "")
 
 FACTS = {
@@ -55,9 +69,9 @@ FACTS = {
 }
 
 
-def call(method, path, body=None):
+def call(method, path, body=None, api=API):
     request = urllib.request.Request(  # noqa: S310
-        API + path,
+        api + path,
         method=method,
         data=None if body is None else json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "X-API-Key": KEY},
@@ -157,6 +171,117 @@ def slow_query():
     return code == 200 and bool(body["answer"])
 
 
+def stub(path, method="GET"):
+    request = urllib.request.Request(STUB + path, method=method)  # noqa: S310
+    with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+        return json.loads(response.read())
+
+
+def llm(name, mode):
+    stub(f"/mode/{name}/{mode}", "POST")
+    return True
+
+
+def ask(_=None):
+    started = time.monotonic()
+    code, body = call("POST", "/api/v1/query", {"question": "Which volcano is active?"})
+    provider = body["provider"] if code == 200 else None
+    return code, provider, time.monotonic() - started
+
+
+def answers(name, count, seconds):
+    with ThreadPoolExecutor(int(count)) as pool:
+        results = list(pool.map(ask, range(int(count))))
+    slowest = max(r[2] for r in results)
+    print(f"{Counter((r[0], r[1]) for r in results)}, slowest {slowest:.1f}s")
+    return all(r[:2] == (200, name) for r in results) and slowest <= float(seconds)
+
+
+def unanswered(expected):
+    code, body = call("POST", "/api/v1/query", {"question": "Which volcano is active?"})
+    print(f"HTTP {code}: {body}")
+    return code == int(expected)
+
+
+def calls(name, least, most):
+    count = stub("/calls").get(name, 0)
+    print(f"{name} was asked {count} times")
+    return int(least) <= count <= int(most)
+
+
+def back(name, seconds):
+    started = time.monotonic()
+    while time.monotonic() - started < float(seconds):
+        code, provider, _ = ask()
+        if code != 200:
+            print(f"HTTP {code} meanwhile")
+            return False
+        if provider == name:
+            print(f"after {time.monotonic() - started:.0f}s, without an unanswered question")
+            return True
+        time.sleep(1)
+    return False
+
+
+def gauge(name, expected):
+    value = gauges().get(name)
+    print(f"{name} {value}")
+    return value == float(expected)
+
+
+def backup_age(seconds):
+    now = gauges()
+    age = time.time() - now["ragforge_backup_last_success_timestamp_seconds"]
+    print(f"{age:.0f}s old, {now['ragforge_backup_last_size_bytes']:.0f} bytes")
+    return age <= float(seconds)
+
+
+def alert(channel, *texts):
+    *texts, seconds = texts
+    started = time.monotonic()
+    while time.monotonic() - started < float(seconds):
+        for message in stub(f"/alerts/{channel}"):
+            sent = json.dumps(message)
+            if all(text in sent for text in texts):
+                print(f"received after {time.monotonic() - started:.0f}s")
+                return True
+        time.sleep(1)
+    print(f"received: {json.dumps(stub(f'/alerts/{channel}'))[-1500:]}")
+    return False
+
+
+def alerts_once(*channels):
+    sent = Counter(
+        attachment["title"] + attachment["text"]
+        for channel in channels
+        for message in stub(f"/alerts/{channel}")
+        for attachment in message["attachments"]
+    )
+    print(f"{len(sent)} messages, sent twice: {[m for m, n in sent.items() if n > 1]}")
+    return len(sent) > 0 and set(sent.values()) == {1}
+
+
+def replicas(count, limit):
+    """Far more requests than allowed, to every container at once."""
+    hosts = sorted({info[4][0] for info in socket.getaddrinfo("api", 8000, socket.AF_INET)})
+    if len(hosts) != int(count):
+        print(f"{len(hosts)} containers")
+        return False
+    limit = int(limit)
+
+    def request(host):
+        return call("GET", f"/api/v1/jobs/{uuid.uuid4()}", api=f"http://{host}:8000")[0]
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(32) as pool:
+        codes = list(pool.map(request, hosts * (2 * limit // len(hosts))))
+    seconds = time.monotonic() - started
+    admitted = codes.count(404)
+    most = limit * (1 + seconds / 60)  # the allowance grows while the requests arrive
+    print(f"{admitted} of {len(codes)} admitted in {seconds:.1f}s, at most {most:.0f} allowed")
+    return set(codes) == {404, 429} and 0.9 * limit <= admitted <= most
+
+
 COMMANDS = {
     "load": load,
     "idle": idle,
@@ -164,6 +289,16 @@ COMMANDS = {
     "isolated": isolated,
     "status": status,
     "slow-query": slow_query,
+    "llm": llm,
+    "answers": answers,
+    "unanswered": unanswered,
+    "calls": calls,
+    "back": back,
+    "backup-age": backup_age,
+    "gauge": gauge,
+    "alert": alert,
+    "alerts-once": alerts_once,
+    "replicas": replicas,
 }
 if __name__ == "__main__":
     sys.exit(0 if COMMANDS[sys.argv[1]](*sys.argv[2:]) else 1)

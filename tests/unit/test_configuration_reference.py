@@ -7,9 +7,10 @@ from ragforge.adapters.postgres.operations import PipelineBacklog
 from ragforge.api.observability import render_prometheus
 from ragforge.cli_ops import settings_reference
 from ragforge.core.metrics import PipelineMetrics
+from ragforge.core.resources import backup_status
 
 ROOT = Path(__file__).parents[2]
-_READ_BY_LIBRARIES = {"OPENAI_BASE_URL", "SSL_CERT_FILE"}
+_READ_BY_LIBRARIES = {"GROQ_BASE_URL", "OPENAI_BASE_URL", "SSL_CERT_FILE"}
 
 
 def _documented() -> set[str]:
@@ -44,7 +45,14 @@ def test_alerts_use_only_exported_metrics() -> None:
     metrics.observe_extraction(1.0, "crashed")
     metrics.set_extraction_plan(2, 1)
     metrics.set_llm_fallback_available(True)
-    exported = render_prometheus(metrics, PipelineBacklog(0, 0, 0, 0.0, 0, 0, 0.0, 0, 0).to_dict())
+    metrics.set_llm_primary_paused(False)
+    metrics.observe_operation("generation", 1.0, provider="p", model="m")
+    resources = dict.fromkeys(
+        ("container_memory_bytes", "container_memory_limit_bytes", "container_oom_kills_total"), 0.0
+    )
+    resources |= backup_status("missing")
+    backlog = PipelineBacklog(0, 0, 0, 0.0, 0, 0, 0.0, 0, 0).to_dict()
+    exported = render_prometheus(metrics, backlog, resources)
     alerts = (ROOT / "deploy/prometheus/alerts.yml").read_text(encoding="utf-8")
     used = set(re.findall(r"ragforge_[a-z_]+", alerts))
     assert len(used) > 5

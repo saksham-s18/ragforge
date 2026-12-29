@@ -1,5 +1,5 @@
-# Alerts for RAGForge. "page" needs a person now, "ticket" within a working day. Every
-# runbook is a section of docs/operations.md.
+# Alerts for RAGForge. "page" needs a person now, "ticket" within a working day. "action" is
+# the first step, "runbook" the section of docs/operations.md. Tested by alerts_test.yml.
 groups:
   - name: ragforge-api
     rules:
@@ -9,6 +9,7 @@ groups:
         labels: { severity: page }
         annotations:
           summary: The API does not answer the metrics scrape
+          action: "docker compose ps api, then docker compose logs --tail 50 api"
           runbook: docs/operations.md#api-down
       - alert: RagforgeServerErrors
         expr: |
@@ -18,6 +19,7 @@ groups:
         labels: { severity: page }
         annotations:
           summary: More than 5 % of requests fail with a server error
+          action: "curl /health/ready names the dependency that fails; the log names the route"
           runbook: docs/operations.md#api-errors
       - alert: RagforgeSlowQueries
         expr: |
@@ -27,18 +29,21 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: 95th percentile of answers above 10 s
+          action: "compare with the status page of the LLM provider, then docker compose stats"
           runbook: docs/operations.md#slow-queries
       - alert: RagforgeAuthFailures
         expr: sum(increase(ragforge_api_auth_failures_total[10m])) > 100
         labels: { severity: ticket }
         annotations:
           summary: Many failed authentications (expired client key, or guessing)
+          action: "read the reason label; expired and revoked mean a client uses an old key"
           runbook: docs/operations.md#authentication-failures
       - alert: RagforgeInconsistentRetrieval
         expr: increase(ragforge_retrieval_consistency_failures_total[15m]) > 0
         labels: { severity: ticket }
         annotations:
           summary: Queries failed because the serving generation kept changing
+          action: "ragforge ops diagnose; expected during an embedding cutover"
           runbook: docs/operations.md#api-errors
       - alert: RagforgeUploadsUnavailable
         expr: min(ragforge_extraction_slots) == 0
@@ -46,6 +51,7 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: The API container has no memory for file extraction
+          action: "raise RAGFORGE_API_MEMORY; the log of the API says how much is missing"
           runbook: docs/operations.md#uploads-refused
       - alert: RagforgeUploadsOverloaded
         expr: sum(increase(ragforge_uploads_rejected_total{reason=~"busy|queue_timeout"}[15m])) > 20
@@ -53,12 +59,14 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: Files are refused because too many are being extracted
+          action: "add an API replica, or switch uploads off under attack"
           runbook: docs/operations.md#uploads-refused
       - alert: RagforgeExtractionCrashes
         expr: sum(increase(ragforge_extractions_total{outcome=~"crashed|memory|timeout"}[1h])) > 10
         labels: { severity: ticket }
         annotations:
           summary: Many files crash the parser or need too much memory or time
+          action: "read the outcome label and the exit code in the log of the API"
           runbook: docs/operations.md#uploads-refused
       - alert: RagforgeLlmFallbackRefused
         expr: min(ragforge_llm_fallback_available) == 0
@@ -66,7 +74,16 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: The fallback LLM provider rejects its API key
+          action: "replace the API key of the fallback provider and restart the API"
           runbook: docs/operations.md#llm-fallback-refused
+      - alert: RagforgeLlmPrimaryDown
+        expr: max(ragforge_llm_primary_paused) == 1
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: The primary LLM provider fails; answers come from the fallback
+          action: "read the error in the log of the API, then the status page of the provider"
+          runbook: docs/operations.md#primary-llm-provider-down
 
   - name: ragforge-pipeline
     # These gauges come from PostgreSQL through any API process, so they also reveal dead
@@ -78,6 +95,7 @@ groups:
         labels: { severity: page }
         annotations:
           summary: The API cannot read the backlog from PostgreSQL
+          action: "check that PostgreSQL runs and accepts connections"
           runbook: docs/operations.md#postgresql-down
       - alert: RagforgePublishingStopped
         expr: max(ragforge_outbox_oldest_pending_seconds) > 600
@@ -85,6 +103,7 @@ groups:
         labels: { severity: page }
         annotations:
           summary: The oldest unpublished document change is older than 10 minutes
+          action: "ragforge ops status, then docker compose logs --tail 100 publisher"
           runbook: docs/operations.md#indexing-stopped
       - alert: RagforgeIndexingStopped
         expr: max(ragforge_jobs_oldest_unfinished_seconds) > 1800
@@ -92,6 +111,7 @@ groups:
         labels: { severity: page }
         annotations:
           summary: A document has been waiting for indexing for more than 30 minutes
+          action: "ragforge ops status, then docker compose logs --tail 100 indexer"
           runbook: docs/operations.md#indexing-stopped
       - alert: RagforgeDeadLetters
         expr: max(ragforge_outbox_dead_letter) > 0
@@ -99,6 +119,7 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: Documents could not be indexed
+          action: "docker compose logs indexer | grep -i dead; fix the cause, then replay"
           runbook: docs/operations.md#dead-letters
       - alert: RagforgeFailedJobs
         expr: max(ragforge_jobs_failed) > 0
@@ -106,6 +127,7 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: Indexing jobs ended as failed
+          action: "ragforge outbox status; fix the cause, then replay the dead letters"
           runbook: docs/operations.md#dead-letters
       - alert: RagforgeMigrationOpen
         expr: max(ragforge_migrations_open) > 0
@@ -113,4 +135,70 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: An embedding migration has been open for a day
+          action: "ragforge embeddings status MIGRATION_ID; activate it or roll it back"
           runbook: docs/operations.md#embedding-migrations
+
+  - name: ragforge-resources
+    rules:
+      - alert: RagforgeApiMemoryHigh
+        expr: ragforge_container_memory_bytes / ragforge_container_memory_limit_bytes > 0.9
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: An API container uses more than 90 % of its memory
+          action: "raise RAGFORGE_API_MEMORY, or lower RAGFORGE_EXTRACTION_MAX_CONCURRENT"
+          runbook: docs/operations.md#resources
+      - alert: RagforgeApiOutOfMemory
+        expr: increase(ragforge_container_oom_kills_total[15m]) > 0
+        labels: { severity: ticket }
+        annotations:
+          summary: The kernel ended a process of the API container for lack of memory
+          action: "raise RAGFORGE_API_MEMORY; under attack switch uploads off"
+          runbook: docs/operations.md#resources
+      - alert: RagforgeDatabaseConnections
+        expr: max(ragforge_database_connections) > 0.8 * max(ragforge_database_max_connections)
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: PostgreSQL has less than 20 % of its connections left
+          action: "lower RAGFORGE_DATABASE_POOL_SIZE or raise max_connections of the server"
+          runbook: docs/operations.md#resources
+      - alert: RagforgeBackupMissing
+        # Only where RAGFORGE_BACKUP_STATUS_FILE is set. 26 hours: a daily backup, and time to run.
+        expr: time() - max(ragforge_backup_last_success_timestamp_seconds) > 26 * 3600
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: There has been no successful backup for more than 26 hours
+          action: "docker compose run --rm backup create, and read its error"
+          runbook: docs/operations.md#backup
+
+  - name: ragforge-cost
+    rules:
+      # CHANGE-ME: a threshold that fits your budget, in US dollars per day.
+      - alert: RagforgeLlmCostHigh
+        expr: sum(increase(ragforge_model_cost_usd_total[24h])) > 20
+        labels: { severity: ticket }
+        annotations:
+          summary: The language models cost more than 20 dollars in 24 hours (estimate)
+          action: "ragforge usage tenants --days 1 shows who; lower that tenant's rate limit"
+          runbook: docs/operations.md#llm-cost
+      - alert: RagforgeLlmCostUnknown
+        expr: sum(increase(ragforge_model_calls_without_price_total[1h])) > 0
+        labels: { severity: ticket }
+        annotations:
+          summary: Calls to a model without a price; the cost estimate is too low
+          action: "add the price of the model to RAGFORGE_LLM_PRICES"
+          runbook: docs/operations.md#llm-cost
+
+  - name: ragforge-monitoring
+    rules:
+      # Always firing. Alertmanager passes it to an outside service that raises the alarm when
+      # it stops: only so is a dead Prometheus, Alertmanager or host noticed.
+      - alert: RagforgeWatchdog
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: The monitoring works
+          action: "nothing"
+          runbook: docs/operations.md#monitoring

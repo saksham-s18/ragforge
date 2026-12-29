@@ -28,15 +28,15 @@ migration. [compose.production.yml](../deploy/compose.production.yml) starts the
 Docker host. It contains no database on purpose: an application update cannot touch data.
 
 One host is enough for the measured load. More hosts need no code change (all state is in
-PostgreSQL, Qdrant and Kafka), but request limits count per API process. Kubernetes adds
-nothing this design needs.
+PostgreSQL, Qdrant and Kafka); [several API containers](capacity.md#several-api-containers) share the
+request limits. Kubernetes adds nothing this design needs.
 
 ### Who protects what
 
 | Protection | Enforced by the application | Must be provided by the infrastructure |
 |---|---|---|
 | Client authentication, scopes, tenant isolation | yes | |
-| Rate limits, quotas, request size and time limits | yes, per API process | connection flood and DDoS protection. Bodies are received before the caller is authenticated (files after it): anonymous clients can occupy the 8 places for requests above 64 KiB, never the memory |
+| Rate limits, quotas, request size and time limits | yes; tenant limits hold for all API containers together | connection flood and DDoS protection. Bodies are received before the caller is authenticated (files after it): anonymous clients can occupy the 8 places for requests above 64 KiB, never the memory |
 | TLS to clients | | reverse proxy |
 | TLS to PostgreSQL, Qdrant, Kafka | refuses to start without it | certificates, servers that reject plain connections |
 | Least-privilege database access | [roles.sql](../deploy/postgres/roles.sql) | separate administrator credentials |
@@ -64,7 +64,8 @@ With one broker, everything works, but a broker loss needs the
    usage statistics).
 2. **Secrets.** One file per secret in a directory that only the deployment user and user
    id 10001 can read: `database_url`, `migrator_database_url`, `qdrant_api_key`,
-   `kafka_password`, `llm_api_key`, `metrics_token`.
+   `kafka_password`, `llm_api_key`, `metrics_token`; more for a fallback LLM, backups and
+   monitoring, listed in the settings file.
 3. **Settings.** Copy [production.env.example](../deploy/production.env.example) to
    `deploy/production.env` and replace every `CHANGE-ME`.
 4. **First start.** On the first deployment no API key exists yet, so start by hand:
@@ -92,10 +93,18 @@ With one broker, everything works, but a broker loss needs the
    address, and allow bodies up to `RAGFORGE_MAX_REQUEST_BODY_BYTES`. Set
    `RAGFORGE_TRUSTED_PROXIES` to the proxy's address as the container sees it. Do not
    expose `/metrics`.
-7. **Monitoring.** [deploy/prometheus](../deploy/prometheus) has the scrape configuration
-   and alert rules. Connect an Alertmanager.
+7. **Monitoring.** [compose.monitoring.yml](../deploy/compose.monitoring.yml) runs Prometheus and
+   Alertmanager. Create two chat webhooks, one for the channel that wakes somebody up
+   (`alert_page_url`) and one that is read on working days (`alert_ticket_url`), and a check at an
+   outside service that raises the alarm when it hears nothing (`alert_heartbeat_url`, expecting a
+   call every 5 minutes). Set the daily cost in `prometheus/alerts.yml` (`CHANGE-ME`). Then
+   `docker compose up -d --wait prometheus alertmanager` and send a
+   [test alert](operations.md#monitoring): only a message that arrived proves the setup.
 8. **Backups.** Set them up and restore one before the first real document
    ([procedure](operations.md#backup)).
+
+The files are combined with `COMPOSE_FILE`, which `deploy.sh` respects, for example
+`export COMPOSE_FILE=compose.production.yml:compose.backup.yml:compose.monitoring.yml`.
 
 ## Updating
 
@@ -105,7 +114,8 @@ export RAGFORGE_SMOKE_API_KEY=... RAGFORGE_SMOKE_METRICS_TOKEN=...
 bash deploy/deploy.sh REGISTRY/ragforge@sha256:DIGEST
 ```
 
-The script checks the configuration, migrates, starts the new containers, waits until they
+The script checks the configuration, makes a backup if the schema will change (only with
+`compose.backup.yml`), migrates, starts the new containers, waits until they
 are healthy and runs the smoke test. If the new image does not start or fails the smoke
 test, the previous image is started again and the script ends with an error. The API is
 unavailable for a few seconds while its container is replaced (one host, one port); queries
@@ -120,7 +130,8 @@ The rules:
 2. **A migration must keep the previous release working**: add, never rename or remove, in
    the same release. Removing something takes two releases: first stop using it, then drop
    it. The rehearsal checks that an application runs on a newer schema.
-3. **Rolling back means starting the previous image.** The schema stays. Downgrading the
+3. **Rolling back means starting the previous image**, with `deploy.sh` and its digest. The schema
+   stays: the script notices that it is newer than the image and does not migrate. Downgrading the
    schema in production is not part of any procedure.
 4. **A migration that destroys data is never automatic.** It needs its own release note, a
    fresh backup and a person who starts it.
@@ -150,6 +161,11 @@ M2.6 lowers the memory of one extraction from 1024 to 192 MB, because two of the
 what the container has, and refuses files with more than 50,000 paragraphs. If larger files were
 accepted before, set `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` and `RAGFORGE_API_MEMORY` accordingly.
 
+M2.7 changes the meaning of the tenant limits: they now hold for all API containers together. With
+one container nothing changes. If you run several, set `RAGFORGE_API_REPLICAS`, or each still admits
+the whole limit. A slow primary LLM provider is no longer asked twice when there is a fallback. The
+image has Python 3.14 and no longer contains `perl`, `mount`, `login` or the `openssl` command.
+
 Before an update from M1.8 or older, set the new required settings (`config check` lists
 them): TLS modes, Qdrant key, metrics token, and `RAGFORGE_RATE_LIMIT_*` or quotas if the
 defaults are too low for an existing tenant.
@@ -175,8 +191,12 @@ Qdrant and Kafka with verified TLS and authentication, then runs every recovery 
 [operations.md](operations.md) and removes everything. The upload drill sends real, damaged,
 hostile and too many files to the production image and measures its memory. The rehearsal needs
 2.5 GB of free memory in Docker, because the API gets the 1 GB of production, and no credentials.
-The LLM is a stub, so the rehearsal does not prove that the provider still serves the configured
-model.
+`REHEARSAL_PREVIOUS_IMAGE=IMAGE` also deploys that release first and updates from it.
+
+**What it does not prove.** Everything runs on one machine: the LLM providers and alert channels are
+stubs, there is one Kafka broker, the database is small, and no reverse proxy, firewall, disk
+failure or real load is involved. It shows that the procedures work, not that your server, keys,
+webhooks and backups do.
 
 ## Cost
 

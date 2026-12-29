@@ -1,5 +1,6 @@
-# Overlay on ../compose.production.yml: disposable PostgreSQL, Qdrant and Kafka with TLS and
-# authentication, plus an LLM stub, so the production files run unchanged with verified TLS.
+# Overlay on the ../compose.*.yml files: disposable PostgreSQL, Qdrant and Kafka with TLS and
+# authentication, plus stubs of the LLM providers and alert channels, so the production files
+# run unchanged with verified TLS.
 # Driven by run.sh. All names belong to the compose project; nothing is published except the
 # API on loopback.
 
@@ -7,8 +8,8 @@ x-tls-client: &tls-client
   volumes: ["ca:/ca:ro"]
 
 services:
-  certs:
-    image: ${RAGFORGE_IMAGE}
+  certs: # the base image of RAGForge, before the openssl command is removed from it
+    image: python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
     profiles: ["setup"]
     user: "0:0"
     command: ["sh", "/certs.sh"]
@@ -36,7 +37,6 @@ services:
       - tls:/tls:ro
       - ./rehearsal/pg_hba.conf:/etc/pg_hba.conf:ro
       - ./postgres/roles.sql:/roles.sql:ro
-      - backup:/backup
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -q -U postgres -d ragforge"]
       interval: 2s
@@ -96,6 +96,8 @@ services:
     mem_limit: 64m
 
   migrate: *tls-client
+  backup: *tls-client
+  restore: *tls-client
   api:
     <<: *tls-client
     environment:
@@ -108,6 +110,16 @@ services:
       - ./smoke_test.py:/tools/smoke_test.py:ro
       - ./rehearsal/drill.py:/tools/drill.py:ro
       - ./rehearsal/uploads.py:/tools/uploads.py:ro
+  # The production rules and routes with shorter waiting times (run.sh, monitoring_files).
+  prometheus:
+    volumes:
+      - ./rehearsal/.work/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rehearsal/.work/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    healthcheck: { interval: 2s }
+  alertmanager:
+    volumes:
+      - ./rehearsal/.work/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    healthcheck: { interval: 2s }
 
 volumes:
   ca:
@@ -115,7 +127,6 @@ volumes:
   pgdata:
   qdrantdata:
   kafkadata:
-  backup:
 
 secrets:
   pg_admin_password: { file: "${RAGFORGE_SECRETS}/pg_admin_password" }

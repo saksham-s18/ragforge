@@ -139,6 +139,9 @@ class PipelineMetrics:
     # none, False: it refused its credentials).
     llm_fallback_total: dict[str, int] = field(default_factory=dict)
     llm_fallback_available: bool | None = None
+    # Whether the primary provider failed so often that the fallback answers (None: there is
+    # no fallback).
+    llm_primary_paused: bool | None = None
     # Authentication outcomes. Deliberately unlabelled by tenant or key: global metrics
     # must not reveal which tenants exist or how active they are.
     api_auth_success_total: int = 0
@@ -265,6 +268,10 @@ class PipelineMetrics:
         with self._lock:
             self.llm_fallback_available = available
 
+    def set_llm_primary_paused(self, paused: bool) -> None:
+        with self._lock:
+            self.llm_primary_paused = paused
+
     def observe_extraction(self, seconds: float, outcome: str, peak_memory_bytes: int = 0) -> None:
         with self._lock:
             self.extraction_peak_memory_bytes = max(
@@ -378,6 +385,7 @@ class PipelineMetrics:
                 "uploads_rejected_total": dict(self.uploads_rejected_total),
                 "llm_fallback_total": dict(self.llm_fallback_total),
                 "llm_fallback_available": self.llm_fallback_available,
+                "llm_primary_paused": self.llm_primary_paused,
                 "usage_flush_failures_total": self.usage_flush_failures_total,
                 "usage_dropped_total": self.usage_dropped_total,
                 "api_auth_success_total": self.api_auth_success_total,

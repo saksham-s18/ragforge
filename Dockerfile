@@ -4,7 +4,7 @@
 
 FROM ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c AS uv
 
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS build
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS build
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
@@ -26,11 +26,19 @@ from fastembed.rerank.cross_encoder import TextCrossEncoder; \
 TextCrossEncoder(sys.argv[1], cache_dir='/models')" "$RERANKER_MODEL"; fi \
  && chmod -R a+rX /models
 
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 RUN groupadd --system --gid 10001 ragforge \
  && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin ragforge \
  # Nothing is installed at runtime; removing pip removes its (vendored) attack surface.
- && python -m pip uninstall --yes pip
+ && python -m pip uninstall --yes pip \
+ # Neither are these packages used. They had every critical and most high findings for which
+ # Debian has no fix. SQLite stays: the Qdrant client imports it.
+ && dpkg --purge --force-remove-essential --force-remove-protected --force-depends \
+    perl-base mount login util-linux bsdutils ncurses-bin openssl \
+    libmount1 libblkid1 libsmartcols1 liblastlog2-2
+# Where compose.backup.yml mounts the volume with the time of the last backup. A new volume
+# takes over the owner of this directory.
+RUN install -d -o 10001 -g 10001 /status
 WORKDIR /app
 COPY --from=build /app/.venv ./.venv
 COPY --from=build /models /models

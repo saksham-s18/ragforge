@@ -287,6 +287,9 @@ def get_primary_llm_provider(
         if provider is not None:
             return cast(BaseLLMProvider, provider)
 
+    # With a fallback, asking it is the better second attempt: repeating a call that hangs
+    # would use up the time of the whole query before the fallback had its turn.
+    retries = 0 if get_fallback_llm_provider(settings, request) is not None else 1
     llm_provider_name = app_settings.llm_provider.strip().lower()
     if llm_provider_name == "openai":
         provider = OpenAILLMProvider(
@@ -295,6 +298,7 @@ def get_primary_llm_provider(
             temperature=app_settings.llm_temperature,
             max_tokens=app_settings.llm_max_tokens,
             timeout=app_settings.llm_timeout,
+            max_retries=retries,
         )
     elif llm_provider_name == "groq":
         provider = GroqLLMProvider(
@@ -303,6 +307,7 @@ def get_primary_llm_provider(
             temperature=app_settings.llm_temperature,
             max_tokens=app_settings.llm_max_tokens,
             timeout=app_settings.llm_timeout,
+            max_retries=retries,
         )
     else:
         raise LLMConfigurationError(
@@ -345,6 +350,7 @@ def get_fallback_llm_provider(
                 temperature=app_settings.llm_temperature,
                 max_tokens=app_settings.llm_max_tokens,
                 timeout=app_settings.llm_timeout,
+                max_retries=0,
             )
     elif fallback_name == "groq":
         if groq_api_key:
@@ -354,6 +360,7 @@ def get_fallback_llm_provider(
                 temperature=app_settings.llm_temperature,
                 max_tokens=app_settings.llm_max_tokens,
                 timeout=app_settings.llm_timeout,
+                max_retries=0,
             )
     elif fallback_name:
         raise LLMConfigurationError(

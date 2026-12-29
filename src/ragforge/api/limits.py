@@ -1,8 +1,9 @@
 """Abuse protection for the HTTP layer: body limits, rate limits, concurrency limits.
 
-Everything here is in-process state. With several API processes each one enforces the
-configured limit on its own, so these limits bound what a tenant can do to one process;
-a deployment-wide limit belongs to the reverse proxy or gateway in front of the API.
+Everything here is in-process state. With several API processes (``RAGFORGE_API_REPLICAS``)
+each enforces its share of the tenant limits. Together they never admit more than configured;
+a tenant whose requests all reach one process is limited earlier. That is the safe side, and
+it needs no shared store that every request would wait for.
 """
 
 import asyncio
@@ -296,6 +297,11 @@ class TokenBuckets:
         return 0.0 if allowed else (1.0 - tokens) / self._rate
 
 
+def per_process(limit: int, processes: int) -> int:
+    """Share of a deployment-wide limit; 0 stays "no limit", anything else is at least 1."""
+    return max(1, limit // processes) if limit > 0 else 0
+
+
 def too_many_requests(detail: str, retry_after: float) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -310,13 +316,17 @@ class RequestLimiter:
     _KNOWN_KEYS_MAX = 10_000
 
     def __init__(self, settings: Settings, *, clock: Callable[[], float] = time.monotonic) -> None:
-        self._query = TokenBuckets(settings.rate_limit_query_per_minute, clock=clock)
-        self._ingest = TokenBuckets(settings.rate_limit_ingest_per_minute, clock=clock)
-        self._other = TokenBuckets(settings.rate_limit_other_per_minute, clock=clock)
+
+        def share(limit: int) -> int:
+            return per_process(limit, settings.api_replicas)
+
+        self._query = TokenBuckets(share(settings.rate_limit_query_per_minute), clock=clock)
+        self._ingest = TokenBuckets(share(settings.rate_limit_ingest_per_minute), clock=clock)
+        self._other = TokenBuckets(share(settings.rate_limit_other_per_minute), clock=clock)
         self._auth_failures = TokenBuckets(
-            settings.rate_limit_auth_failures_per_minute, clock=clock
+            share(settings.rate_limit_auth_failures_per_minute), clock=clock
         )
-        self._max_concurrent = settings.max_concurrent_queries_per_tenant
+        self._max_concurrent = share(settings.max_concurrent_queries_per_tenant)
         self._in_flight: dict[UUID, int] = {}
         # Digests of keys that recently authenticated. Clients can share an address (NAT,
         # or a proxy whose forwarded header is not trusted): a stranger's failures must
@@ -378,6 +388,7 @@ __all__ = [
     "RequestLimiter",
     "TokenBuckets",
     "client_gone",
+    "per_process",
     "read_body",
     "too_many_requests",
 ]

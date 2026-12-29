@@ -17,6 +17,31 @@ anything. The LLM is not included in any latency.
 | PostgreSQL connections | 20 per process at most (`POOL_SIZE` 10 + `MAX_OVERFLOW` 10) | API processes + publishers + workers, times 20, plus 10 for operators, must stay below `max_connections` |
 | Memory of an API process or worker | about 330 MiB, nearly all of it the embedding model | limits of 1 GiB in the compose file leave room for large documents |
 
+## Several API containers
+
+`RAGFORGE_API_REPLICAS=2` with `RAGFORGE_API_PORT=8000-8001` starts two; the reverse proxy
+distributes requests over the ports. What holds for all of them together, and what does not:
+
+| Limit | Scope | How |
+|---|---|---|
+| Requests per minute, queries at once, failed logins | **all containers** | each enforces its share: 300 per minute become 150 in each of two |
+| Documents, collections, waiting events of a tenant | **all containers** | counted in PostgreSQL; soft by `RAGFORGE_TENANT_USAGE_CACHE_SECONDS` (5 s) in each |
+| Files extracted at once, waiting, and per tenant | each container | they protect its memory, so more containers may do more |
+| Large request bodies, connections (`--limit-concurrency` 256) | each container | the same |
+| Database connections | **the sum** | 20 for each more container; an alert fires at 80 % |
+| Calls to the LLM provider | none | RAGForge has no limit for all tenants together; the provider's limit then leads to the fallback |
+| LLM cost | none | [reported](operations.md#llm-cost), not limited |
+
+Measured in the rehearsal with a limit of 600 per minute: two containers admitted 636 of 1,200
+requests in 5 seconds, where 649 were allowed including what is refilled in that time. Without
+shares it would have been all 1,200.
+
+The price of shares: a tenant whose requests are distributed unevenly is refused too early. With 16
+queries at once and two containers, the ninth on one of them gets 429 even if the other is idle.
+Distribute by least connections, without sticky sessions. A counter in a shared store would be exact,
+but every request would wait for it, and its outage would stop the API or lift the limits. That is
+worth it with more containers than about four, or when limits are sold to customers.
+
 ## Search
 
 One process, 384 dimensions, ten tenants of which one owns 80 % of the text. Milliseconds,

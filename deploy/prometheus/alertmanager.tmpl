@@ -1,0 +1,15 @@
+{{/* One message: what is wrong, since when, what to do first, and the runbook. */}}
+{{ define "ragforge.title" -}}
+{{ if eq .Status "resolved" }}RESOLVED{{ else }}{{ .CommonLabels.severity | toUpper }}{{ end }}: {{ .CommonLabels.alertname }}
+{{- end }}
+
+{{ define "ragforge.text" -}}
+{{ range .Alerts -}}
+{{ .Annotations.summary }}
+Since {{ .StartsAt.UTC.Format "2006-01-02 15:04" }} UTC
+{{- if eq .Status "firing" }}
+First: {{ .Annotations.action }}
+Runbook: https://github.com/saksham-s18/ragforge/blob/dev/{{ .Annotations.runbook }}
+{{- end }}
+{{ end }}
+{{- end }}

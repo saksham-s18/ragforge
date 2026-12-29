@@ -14,7 +14,8 @@ _MEMORY_LIMIT_FILES = (
     Path("/sys/fs/cgroup/memory.max"),
     Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
 )
-_MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
+_CGROUP = Path("/sys/fs/cgroup")
+_MEMORY_EVENTS = _CGROUP / "memory.events"
 # cgroup v1 states "no limit" as a number near 2**63.
 _NO_LIMIT = 1 << 60
 # Below this a parser does not even start reliably (measured: 90 MB for a short file).
@@ -39,6 +40,63 @@ def oom_kills(events: Path = _MEMORY_EVENTS) -> int:
         return next(int(line.split()[1]) for line in lines if line.startswith("oom_kill "))
     except (OSError, ValueError, IndexError, StopIteration):
         return 0
+
+
+def _fields(file: Path) -> dict[str, int]:
+    """A cgroup file of "name number" lines; empty if there is none."""
+    try:
+        lines = file.read_text(encoding="ascii").splitlines()
+        return {name: int(value) for name, value in (line.split() for line in lines)}
+    except (OSError, ValueError):
+        return {}
+
+
+def container_usage(cgroup: Path = _CGROUP) -> dict[str, float]:
+    """Resources this container used, for /metrics; empty outside a cgroup v2 container.
+
+    Memory is the working set: without file pages that the kernel can drop, which would make
+    every container that reads files look full.
+    """
+    usage: dict[str, float] = {}
+    try:
+        current = int((cgroup / "memory.current").read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        pass
+    else:
+        cache = _fields(cgroup / "memory.stat").get("inactive_file", 0)
+        usage["container_memory_bytes"] = max(0, current - cache)
+        usage["container_oom_kills_total"] = oom_kills(cgroup / "memory.events")
+    limit = container_memory_limit((cgroup / "memory.max",))
+    if limit is not None:
+        usage["container_memory_limit_bytes"] = limit
+    cpu = _fields(cgroup / "cpu.stat")
+    for name, field in (
+        ("container_cpu_seconds_total", "usage_usec"),
+        ("container_cpu_throttled_seconds_total", "throttled_usec"),
+    ):
+        if field in cpu:
+            usage[name] = cpu[field] / 1e6
+    return usage
+
+
+def backup_status(file: str | None) -> dict[str, float]:
+    """Time and size of the last backup, as deploy/backup/backup.sh recorded them.
+
+    Zero when a file is configured but missing or damaged: no backup is known, and an alert
+    on the age must then fire rather than find no data. Empty when none is configured.
+    """
+    if file is None:
+        return {}
+    try:
+        written, size = Path(file).read_text(encoding="ascii").split()[:2]
+        values = float(int(written)), float(int(size))
+    except (OSError, ValueError):
+        values = 0.0, 0.0
+    return dict(
+        zip(
+            ("backup_last_success_timestamp_seconds", "backup_last_size_bytes"), values, strict=True
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -87,7 +145,9 @@ def plan_extraction(
 __all__ = [
     "MIN_EXTRACTION_MEMORY_MB",
     "ExtractionPlan",
+    "backup_status",
     "container_memory_limit",
+    "container_usage",
     "oom_kills",
     "plan_extraction",
     "required_memory_mb",

@@ -1,0 +1,55 @@
+# Where alerts go: "page" interrupts a person now, "ticket" can wait for a working day.
+#
+# The three URLs are secret files, never written here:
+#   alert_page_url       incoming webhook of the channel that wakes somebody up
+#   alert_ticket_url     incoming webhook of the channel that is read on working days
+#   alert_heartbeat_url  an outside service that raises the alarm when it hears NOTHING
+#                        (dead man's switch, for example healthchecks.io)
+# slack_configs works with Slack and compatible webhooks (Mattermost, Rocket.Chat). For
+# PagerDuty, Opsgenie or e-mail replace the receiver, not the routes:
+# https://prometheus.io/docs/alerting/latest/configuration/
+templates: ["alertmanager.tmpl"]
+
+route:
+  receiver: ticket
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 24h
+  routes:
+    - matchers: [alertname = "RagforgeWatchdog"]
+      receiver: heartbeat
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+    - matchers: [severity = "page"]
+      receiver: page
+      group_wait: 10s
+      repeat_interval: 1h
+
+inhibit_rules:
+  # Without the API nothing else can be judged: one page, not five.
+  - source_matchers: [alertname = "RagforgeApiDown"]
+    target_matchers: [alertname =~ "Ragforge(ServerErrors|SlowQueries|BacklogUnknown)"]
+  # PostgreSQL down explains both of these.
+  - source_matchers: [alertname = "RagforgeBacklogUnknown"]
+    target_matchers: [alertname = "RagforgeServerErrors"]
+
+receivers:
+  - name: page
+    slack_configs:
+      - &message
+        api_url_file: /run/secrets/alert_page_url
+        send_resolved: true
+        title: '{{ template "ragforge.title" . }}'
+        text: '{{ template "ragforge.text" . }}'
+        color: '{{ if eq .Status "resolved" }}good{{ else }}danger{{ end }}'
+  - name: ticket
+    slack_configs:
+      - <<: *message
+        api_url_file: /run/secrets/alert_ticket_url
+        color: '{{ if eq .Status "resolved" }}good{{ else }}warning{{ end }}'
+  - name: heartbeat
+    webhook_configs:
+      - url_file: /run/secrets/alert_heartbeat_url
+        send_resolved: false

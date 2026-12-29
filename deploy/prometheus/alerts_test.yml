@@ -1,0 +1,75 @@
+# Unit tests of alerts.yml: promtool test rules deploy/prometheus/alerts_test.yml
+rule_files: ["alerts.yml"]
+evaluation_interval: 1m
+
+tests:
+  - name: a healthy system raises nothing but the heartbeat
+    interval: 1m
+    input_series:
+      - { series: 'up{job="ragforge-api"}', values: "1x1600" }
+      - { series: ragforge_backlog_scrape_success, values: "1x1600" }
+      - { series: ragforge_llm_primary_paused, values: "0x1600" }
+      - { series: ragforge_llm_fallback_available, values: "1x1600" }
+      - { series: ragforge_container_memory_bytes, values: "600x1600" }
+      - { series: ragforge_container_memory_limit_bytes, values: "1000x1600" }
+      - { series: ragforge_container_oom_kills_total, values: "0x1600" }
+      - { series: ragforge_database_connections, values: "20x1600" }
+      - { series: ragforge_database_max_connections, values: "100x1600" }
+      # 1 cent an hour, two processes
+      - { series: 'ragforge_model_cost_usd_total{instance="a"}', values: "0+0.0001x1600" }
+      - { series: 'ragforge_model_cost_usd_total{instance="b"}', values: "0+0.0001x1600" }
+      - { series: ragforge_model_calls_without_price_total, values: "0x1600" }
+      - { series: 'ragforge_http_requests_total{status="200"}', values: "0+100x1600" }
+      - { series: 'ragforge_http_requests_total{status="503"}', values: "0+1x1600" }
+      - { series: ragforge_backup_last_success_timestamp_seconds, values: "0x1000 60000x600" }
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS)
+        eval_time: 1500m
+        exp_samples: [{ labels: '{alertname="RagforgeWatchdog"}', value: 1 }]
+
+  - name: no API container is left
+    interval: 1m
+    input_series:
+      - { series: 'up{job="ragforge-api"}', values: "1x5 _x20" }
+    alert_rule_test:
+      - { eval_time: 5m, alertname: RagforgeApiDown, exp_alerts: [] }
+      - eval_time: 15m
+        alertname: RagforgeApiDown
+        exp_alerts:
+          - exp_labels: { severity: page, job: ragforge-api }
+            exp_annotations:
+              summary: The API does not answer the metrics scrape
+              action: docker compose ps api, then docker compose logs --tail 50 api
+              runbook: docs/operations.md#api-down
+
+  - name: errors, a paused provider, full resources, costs and no backup
+    interval: 1m
+    input_series:
+      - { series: 'up{job="ragforge-api"}', values: "1x1700" }
+      - { series: 'ragforge_http_requests_total{status="200"}', values: "0+90x1700" }
+      - { series: 'ragforge_http_requests_total{status="503"}', values: "0+10x1700" }
+      - { series: 'ragforge_llm_primary_paused{instance="a"}', values: "0x1700" }
+      - { series: 'ragforge_llm_primary_paused{instance="b"}', values: "1x1700" }
+      - { series: ragforge_container_memory_bytes, values: "950x1700" }
+      - { series: ragforge_container_memory_limit_bytes, values: "1000x1700" }
+      - { series: ragforge_container_oom_kills_total, values: "0x1695 1x5" }
+      - { series: ragforge_database_connections, values: "85x1700" }
+      - { series: ragforge_database_max_connections, values: "100x1700" }
+      # 24 dollars a day, by two processes
+      - { series: 'ragforge_model_cost_usd_total{instance="a"}', values: "0+0.00834x1700" }
+      - { series: 'ragforge_model_cost_usd_total{instance="b"}', values: "0+0.00834x1700" }
+      - { series: ragforge_model_calls_without_price_total, values: "0+1x1700" }
+      - { series: ragforge_backup_last_success_timestamp_seconds, values: "0x1700" }
+    promql_expr_test:
+      - expr: count by (alertname, severity) (ALERTS{alertstate="firing"})
+        eval_time: 1697m
+        exp_samples:
+          - { labels: '{alertname="RagforgeServerErrors", severity="page"}', value: 1 }
+          - { labels: '{alertname="RagforgeLlmPrimaryDown", severity="ticket"}', value: 1 }
+          - { labels: '{alertname="RagforgeApiMemoryHigh", severity="ticket"}', value: 1 }
+          - { labels: '{alertname="RagforgeApiOutOfMemory", severity="ticket"}', value: 1 }
+          - { labels: '{alertname="RagforgeDatabaseConnections", severity="ticket"}', value: 1 }
+          - { labels: '{alertname="RagforgeBackupMissing", severity="ticket"}', value: 1 }
+          - { labels: '{alertname="RagforgeLlmCostHigh", severity="ticket"}', value: 1 }
+          - { labels: '{alertname="RagforgeLlmCostUnknown", severity="ticket"}', value: 1 }
+          - { labels: '{alertname="RagforgeWatchdog", severity="none"}', value: 1 }

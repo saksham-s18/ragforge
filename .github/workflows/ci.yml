@@ -36,10 +36,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install uv and Set up Python 3.12
+      - name: Install uv and Set up Python 3.14 (the version in the image)
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           enable-cache: true
 
       - name: Install dependencies from lockfile
@@ -70,12 +70,25 @@ jobs:
 
       - name: Shell scripts and compose files
         run: |
-          shellcheck deploy/deploy.sh deploy/rehearsal/*.sh
+          shellcheck deploy/deploy.sh deploy/rehearsal/*.sh deploy/backup/backup.sh
           docker compose -f docker-compose.yml config --quiet
           mkdir -p /tmp/secrets
           RAGFORGE_IMAGE=x@sha256:0 RAGFORGE_ENV_FILE=./production.env.example \
             RAGFORGE_SECRETS=/tmp/secrets \
+            RAGFORGE_BACKUP_DIR=/tmp \
+            docker compose -f deploy/compose.production.yml -f deploy/compose.backup.yml \
+            -f deploy/compose.monitoring.yml config --quiet
+          RAGFORGE_IMAGE=x@sha256:0 RAGFORGE_ENV_FILE=./production.env.example \
+            RAGFORGE_SECRETS=/tmp/secrets \
             docker compose -f deploy/compose.production.yml config --quiet
+
+      - name: Alert rules and routes
+        run: |
+          image() { sed -n "s/^ *image: \(prom\/$1:.*\)/\1/p" deploy/compose.monitoring.yml; }
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" \
+            "$(image prometheus)" test rules /p/alerts_test.yml
+          docker run --rm --entrypoint amtool -v "$PWD/deploy/prometheus:/p:ro" \
+            "$(image alertmanager)" check-config /p/alertmanager.yml
 
   security:
     name: Dependencies and secrets
@@ -113,7 +126,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           enable-cache: true
       - run: uv sync --locked --all-extras
       - run: docker compose up -d --wait postgres qdrant kafka
@@ -132,5 +145,10 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             "$GRYPE" docker:ragforge:rehearsal --only-fixed --fail-on high
+      - name: Known vulnerabilities in the backup image (fixable, high or critical)
+        run: |
+          docker build -t ragforge-backup:rehearsal deploy/backup
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            "$GRYPE" docker:ragforge-backup:rehearsal --only-fixed --fail-on high
       - name: Deployment, recovery drills and rollback on disposable services
         run: bash deploy/rehearsal/run.sh all

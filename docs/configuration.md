@@ -130,11 +130,12 @@ are the development defaults.
 | `RAGFORGE_OCR_MAX_PAGES` | `20` | Most pages recognized per document; others stay without text |
 | `RAGFORGE_STRUCTURE_CHUNK_CHARS` | `1200` | Largest chunk of an extracted file, in characters without the title and headings put in front. Changing it indexes files again when they are next ingested |
 | `RAGFORGE_STRUCTURE_CHUNK_OVERLAP` | `150` | Characters repeated where a long paragraph is divided |
-| `RAGFORGE_RATE_LIMIT_QUERY_PER_MINUTE` | `300` | Queries per tenant per minute, per API process |
-| `RAGFORGE_RATE_LIMIT_INGEST_PER_MINUTE` | `1200` | Ingest requests per tenant per minute, per API process |
-| `RAGFORGE_RATE_LIMIT_OTHER_PER_MINUTE` | `600` | Delete, job-status and replay requests per tenant per minute, per process |
-| `RAGFORGE_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `60` | Failed authentications per client address per minute, per process; further requests from that address get 429 before any credential lookup |
-| `RAGFORGE_MAX_CONCURRENT_QUERIES_PER_TENANT` | `16` | Queries one tenant may have in flight in one API process |
+| `RAGFORGE_API_REPLICAS` | `1` | API processes behind the load balancer. Each enforces its share of the RATE_LIMIT_* settings and of MAX_CONCURRENT_QUERIES_PER_TENANT, so that together they never admit more than configured |
+| `RAGFORGE_RATE_LIMIT_QUERY_PER_MINUTE` | `300` | Queries per tenant per minute, by all API processes |
+| `RAGFORGE_RATE_LIMIT_INGEST_PER_MINUTE` | `1200` | Ingest requests per tenant per minute, by all processes |
+| `RAGFORGE_RATE_LIMIT_OTHER_PER_MINUTE` | `600` | Delete, job-status and replay requests per tenant per minute, all processes |
+| `RAGFORGE_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `60` | Failed authentications per client address per minute, by all processes; further requests from that address get 429 before any credential lookup |
+| `RAGFORGE_MAX_CONCURRENT_QUERIES_PER_TENANT` | `16` | Queries one tenant may have in flight in all API processes |
 | `RAGFORGE_TENANT_MAX_DOCUMENTS` | `100000` | Live documents one tenant may store |
 | `RAGFORGE_TENANT_MAX_COLLECTIONS` | `100` | Collections one tenant may own |
 | `RAGFORGE_TENANT_MAX_PENDING_EVENTS` | `20000` | Unindexed events one tenant may queue before ingestion answers 429 |
@@ -142,6 +143,7 @@ are the development defaults.
 | `RAGFORGE_QUERY_TIMEOUT_SECONDS` | `60.0` | Total time one query may take, LLM fallback included, before 504 |
 | `RAGFORGE_METRICS_TOKEN` | (unset) | Bearer token for GET /metrics. In production/staging the endpoint does not exist (404) until this is set |
 | `RAGFORGE_METRICS_BACKLOG_CACHE_SECONDS` | `15.0` | How long the PostgreSQL backlog gauges on /metrics are reused |
+| `RAGFORGE_BACKUP_STATUS_FILE` | (unset) | File that deploy/backup writes after every successful backup. /metrics then reports its age, so that a missing backup raises an alert. Leave it unset with managed backups |
 | `RAGFORGE_ALLOW_INSECURE_TRANSPORT` | `False` | Accept unencrypted PostgreSQL, Qdrant and Kafka connections in production/staging. Only for services on a private network that nothing else can reach |
 | `RAGFORGE_KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Comma-separated Kafka bootstrap broker addresses |
 | `RAGFORGE_KAFKA_INDEXING_TOPIC` | `ragforge.indexing.events.v1` | Kafka topic carrying versioned indexing lifecycle events |
