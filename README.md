@@ -90,6 +90,16 @@ Grounded Answer + Application-Managed Source References
 - **[Measurements](docs/evaluation.md#real-documents)** on real government documents and with a real
   language model, including what does not work well yet.
 
+## Operation (M2.7)
+
+- **[Monitoring](docs/operations.md)**: Prometheus rules with an action for every alert, and
+  Alertmanager. The receivers have to be configured for each deployment.
+- **Backups**: encrypted PostgreSQL backups, taken before every schema change, with a tested restore.
+- **LLM failover**: a provider that keeps failing is paused and tried again by itself.
+- **[Several API containers](docs/capacity.md)**: tenant limits apply to all of them together.
+
+All of this was rehearsed on one machine with a simulated LLM, not in a production environment.
+
 ```bash
 ragforge documents inspect report.pdf      # what would be stored, without storing it
 curl -X POST "http://localhost:8000/api/v1/ingest/files?source_path=report.pdf" \

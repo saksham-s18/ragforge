@@ -32,8 +32,21 @@ echo "== Configuration"
 for role in api publisher indexer; do
   docker compose run --rm -T ops ragforge config check --role "$role"
 done
-echo "== Migration (the previous release keeps serving)"
-docker compose run --rm -T migrate
+schema() { docker compose run --rm -T migrate alembic current "$@" 2>&1; }
+if schema --check-heads >/dev/null; then
+  echo "== The schema is current"
+elif revision=$(schema || true) && grep -q "Can't locate revision" <<<"$revision"; then
+  # Going back to an earlier release: it runs on the newer schema and cannot migrate it.
+  echo "== The schema is newer than this image: it stays as it is"
+else
+  # With compose.backup.yml in COMPOSE_FILE: a schema change is the moment a backup is needed.
+  if docker compose --profile backup config --services | grep -x backup >/dev/null; then
+    echo "== Backup before the migration"
+    docker compose run --rm -T backup create
+  fi
+  echo "== Migration (the previous release keeps serving)"
+  docker compose run --rm -T migrate
+fi
 echo "== Start"
 if start && echo "== Verification" && verify; then
   printf '%s\n' "$image" >"$state"

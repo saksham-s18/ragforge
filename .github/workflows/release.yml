@@ -107,7 +107,8 @@ jobs:
           (umask 077 && printf '%s\n' "$SSH_KEY" >~/.ssh/id && printf '%s\n' "$SSH_KNOWN_HOSTS" >~/.ssh/known_hosts)
           # /opt/ragforge/deploy.env on the host exports the variables deploy.sh needs; the
           # settings and secrets themselves never pass through GitHub.
-          tar -C deploy -c compose.production.yml deploy.sh smoke_test.py |
+          tar -C deploy -c compose.production.yml compose.backup.yml compose.monitoring.yml \
+            deploy.sh smoke_test.py backup postgres prometheus |
             ssh -i ~/.ssh/id "$SSH_TARGET" 'tar -C /opt/ragforge -x'
           ssh -i ~/.ssh/id "$SSH_TARGET" \
             "set -a && . /opt/ragforge/deploy.env && set +a && bash /opt/ragforge/deploy.sh '$IMAGE'"

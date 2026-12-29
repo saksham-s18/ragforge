@@ -1,0 +1,74 @@
+# Prometheus and Alertmanager next to RAGForge, on the network of its containers:
+#
+#   export COMPOSE_FILE=compose.production.yml:compose.monitoring.yml
+#   docker compose up -d --wait prometheus alertmanager
+#
+# Needs three more secret files (prometheus/alertmanager.yml). They are read by uid 10001,
+# like all the others. A monitoring on the monitored host cannot report the loss of that host:
+# the heartbeat to an outside service does. Not needed where Prometheus runs already: take
+# prometheus/alerts.yml from here.
+x-monitoring: &monitoring
+  # Group nobody: owner of the data directories in both images.
+  user: "10001:65534"
+  restart: unless-stopped
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  prometheus:
+    <<: *monitoring
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${RAGFORGE_METRICS_RETENTION:-30d}
+      - --storage.tsdb.retention.size=${RAGFORGE_METRICS_MAX_SIZE:-2GB}
+    secrets: ["metrics_token"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    # Loopback only: neither has a login. Use an SSH tunnel.
+    ports: ["127.0.0.1:${RAGFORGE_PROMETHEUS_PORT:-9090}:9090"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    mem_limit: 512m
+    cpus: 0.5
+
+  alertmanager:
+    <<: *monitoring
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address= # one instance
+    secrets: ["alert_page_url", "alert_ticket_url", "alert_heartbeat_url"]
+    volumes:
+      - ./prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./prometheus/alertmanager.tmpl:/etc/alertmanager/alertmanager.tmpl:ro
+      - alertmanager-data:/alertmanager
+    ports: ["127.0.0.1:${RAGFORGE_ALERTMANAGER_PORT:-9093}:9093"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    mem_limit: 128m
+    cpus: 0.25
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+
+secrets:
+  alert_page_url: { file: "${RAGFORGE_SECRETS:?set RAGFORGE_SECRETS}/alert_page_url" }
+  alert_ticket_url: { file: "${RAGFORGE_SECRETS}/alert_ticket_url" }
+  alert_heartbeat_url: { file: "${RAGFORGE_SECRETS}/alert_heartbeat_url" }

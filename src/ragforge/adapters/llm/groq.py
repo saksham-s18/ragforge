@@ -35,6 +35,7 @@ class GroqLLMProvider(BaseLLMProvider):
         max_tokens: int | None = 1024,
         timeout: float = 30.0,
         client: AsyncGroq | None = None,
+        max_retries: int = 2,
     ) -> None:
         """Initialize the Groq LLM provider.
 
@@ -45,6 +46,7 @@ class GroqLLMProvider(BaseLLMProvider):
             max_tokens: Default maximum output tokens to generate.
             timeout: HTTP request timeout in seconds.
             client: Optional injected AsyncGroq client instance (for testing/mocking).
+            max_retries: Repetitions of a call that failed or timed out, each with ``timeout``.
 
         Raises:
             LLMConfigurationError: If neither an API key nor a client instance is provided.
@@ -58,7 +60,9 @@ class GroqLLMProvider(BaseLLMProvider):
         if client is not None:
             self._client = client
         elif api_key and api_key.strip():
-            self._client = AsyncGroq(api_key=api_key.strip(), timeout=timeout)
+            self._client = AsyncGroq(
+                api_key=api_key.strip(), timeout=timeout, max_retries=max_retries
+            )
         else:
             raise LLMConfigurationError(
                 "Groq API key (GROQ_API_KEY) must be provided via settings or constructor.",

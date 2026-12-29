@@ -18,14 +18,18 @@ export MSYS_NO_PATHCONV=1 # Git Bash: pass container paths through unchanged
 WORK=rehearsal/.work
 export RAGFORGE_IMAGE=${RAGFORGE_IMAGE:-ragforge:rehearsal}
 export RAGFORGE_ENV_FILE=./rehearsal/rehearsal.env RAGFORGE_SECRETS=./$WORK/secrets
-export RAGFORGE_LLM_KEY_NAME=OPENAI_API_KEY RAGFORGE_API_PORT=${RAGFORGE_API_PORT:-18080}
+export RAGFORGE_LLM_FALLBACK_KEY_NAME=OPENAI_API_KEY RAGFORGE_API_PORT=${RAGFORGE_API_PORT:-18080}
+export RAGFORGE_PROMETHEUS_PORT=19090 RAGFORGE_ALERTMANAGER_PORT=19093
+export RAGFORGE_BACKUP_IMAGE=ragforge-backup:rehearsal RAGFORGE_BACKUP_DIR=./$WORK/backups
+export RAGFORGE_BACKUP_PRIVATE_KEY=./$WORK/backup_private_key # production keeps it elsewhere
 # The API has the memory of production: the upload drills check what fits into it.
 export RAGFORGE_INDEXERS=1 RAGFORGE_API_MEMORY=1g RAGFORGE_INDEXER_MEMORY=450m
 export RAGFORGE_PUBLISHER_MEMORY=160m RAGFORGE_OPS_MEMORY=512m
 
+FILES=compose.production.yml:compose.backup.yml:compose.monitoring.yml:rehearsal/compose.yml
 compose() {
-  docker compose -p ragforge-rehearsal -f compose.production.yml -f rehearsal/compose.yml \
-    --progress quiet "$@"
+  COMPOSE_PATH_SEPARATOR=: COMPOSE_FILE=$FILES \
+    docker compose -p ragforge-rehearsal --progress quiet "$@"
 }
 
 FAILED=0 PASSED=0
@@ -69,26 +73,54 @@ load_secrets() {
   export REHEARSAL_QDRANT_KEY REHEARSAL_KAFKA_PASSWORD
 }
 create_secrets() {
-  mkdir -p "$WORK/secrets"
+  mkdir -p "$WORK/secrets" "$WORK/backups"
+  chmod 777 "$WORK/backups" # the backup runs as uid 10001
   local name
-  for name in pg_admin_password qdrant_api_key kafka_password llm_api_key metrics_token \
-    app_password migrator_password; do
+  for name in pg_admin_password qdrant_api_key kafka_password llm_api_key fallback_llm_api_key \
+    metrics_token app_password migrator_password backup_password; do
     put_secret "$name" "$(random)"
   done
+  for name in page ticket heartbeat; do
+    put_secret "alert_${name}_url" "http://llm:8080/alerts/$name"
+  done
   write_database_urls
+  docker build -q -t "$RAGFORGE_BACKUP_IMAGE" backup >/dev/null
+  docker run --rm --entrypoint age-keygen "$RAGFORGE_BACKUP_IMAGE" 2>/dev/null \
+    >"$RAGFORGE_BACKUP_PRIVATE_KEY"
+  put_secret backup_public_key "$(sed -n 's/^# public key: //p' "$RAGFORGE_BACKUP_PRIVATE_KEY")"
+  monitoring_files
+}
+# The production rules and routes, only faster: what is rehearsed is that they work together.
+monitoring_files() {
+  mkdir -p "$WORK/prometheus"
+  sed -E 's/^( *for:) .*/\1 4s/' prometheus/alerts.yml >"$WORK/prometheus/alerts.yml"
+  sed -E 's/^( *(scrape|evaluation|refresh)_interval:) .*/\1 2s/' prometheus/prometheus.yml \
+    >"$WORK/prometheus/prometheus.yml"
+  sed -E 's/^( *group_(wait|interval):) .*/\1 1s/' prometheus/alertmanager.yml \
+    >"$WORK/prometheus/alertmanager.yml"
 }
 write_database_urls() {
   put_secret database_url "postgresql://ragforge_app:$(secret app_password)@postgres:5432/ragforge"
   put_secret migrator_database_url \
     "postgresql://ragforge_migrator:$(secret migrator_password)@postgres:5432/ragforge"
+  put_secret backup_database_url \
+    "postgresql://ragforge_backup:$(secret backup_password)@postgres:5432/ragforge"
 }
 
 psql_admin() { compose exec -T postgres psql -X -q -U postgres -v ON_ERROR_STOP=1 "$@"; }
 sql() { psql_admin -At -d ragforge -c "$1"; }
 apply_roles() { # database
   psql_admin -d "${1:-ragforge}" -v app_password="$(secret app_password)" \
-    -v migrator_password="$(secret migrator_password)" -f /roles.sql
+    -v migrator_password="$(secret migrator_password)" \
+    -v backup_password="$(secret backup_password)" -f /roles.sql
 }
+backup() { compose run --rm -T backup "$@"; }
+restore() { compose run --rm -T restore "$@"; }
+restore_into() { # database, file
+  compose run --rm -T -e RAGFORGE_BACKUP_DATABASE="$1" restore restore "$2"
+}
+latest_backup() { restore list | tail -n1 | cut -d' ' -f1; }
+backup_shell() { compose run --rm -T --entrypoint sh backup -c "cd /backups && $1"; }
 migrate() { compose run --rm -T migrate "$@"; }
 ops() { compose run --rm -T ops "$@"; }
 drill() { # key file, drill.py arguments...
@@ -337,23 +369,24 @@ drill_qdrant_loss() { # while the API and the workers keep running
 }
 
 drill_postgres_loss() {
-  check "backup" compose exec -T postgres sh -c \
-    'pg_dump -U postgres -Fc -f /backup/ragforge.dump ragforge && ls -l /backup/ragforge.dump'
-  local before
+  local before file started
+  check "backup" backup create
+  file=$(latest_backup)
   before=$(sql "SELECT count(*) FROM documents")
   check "documents written after the backup" drill key_a load after 0
   check "they are indexed" drill key_a idle 60
   check "applications stopped" compose stop api publisher indexer
+  started=$SECONDS
   destroy postgres pgdata
   check "PostgreSQL lost with all its data; empty instance started" compose up -d --wait postgres
   check "roles recreated" apply_roles
-  check "backup restored" compose exec -T postgres \
-    pg_restore -U postgres --exit-on-error -d ragforge /backup/ragforge.dump
+  check "backup restored" restore restore "$file"
   check "grants reapplied" apply_roles
   check "schema is current" migrate
   check "document count matches the backup" test "$(sql "SELECT count(*) FROM documents")" = "$before"
   check "applications started" apps_up
   check "vectors newer than the backup removed" ops ragforge reconcile --all --repair
+  echo "      measured: $((SECONDS - started))s from the loss to a consistent service, $before documents"
   check "PostgreSQL and Qdrant agree" in_sync
   check "facts from before the backup" drill key_a facts a
   check "facts from after the backup are gone (RPO)" drill key_a isolated after
@@ -442,6 +475,146 @@ drill_interrupted_migration() { # in a second database of the rehearsal server
   psql_admin -d postgres -c "DROP DATABASE interrupted WITH (FORCE)" >/dev/null
 }
 
+row_counts() { # of every table of a database, except the statistics that keep changing
+  psql_admin -At -d "$1" -c "
+    SELECT string_agg(t || '=' || (xpath('/row/n/text()', query_to_xml(
+      format('SELECT count(*) AS n FROM %I', t), false, true, '')))[1]::text, ' ' ORDER BY t)
+      FROM (SELECT relname::text AS t FROM pg_class
+             WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+               AND relname NOT IN ('usage_rollups', 'alembic_version')) tables"
+}
+recovery_database() { # an empty one, next to the real one
+  psql_admin -d postgres -c "DROP DATABASE IF EXISTS recovery WITH (FORCE)" \
+    -c "CREATE DATABASE recovery" 2>/dev/null
+  apply_roles recovery
+}
+recovery_migrate() { # arguments: another command than the migration to the newest schema
+  local url
+  url=$(secret migrator_database_url)
+  compose run --rm -T -e RAGFORGE_DATABASE_URL="${url%/ragforge}/recovery" migrate "$@"
+}
+drill_backup() { # and what it is for: a migration that fails or destroys data
+  local file before version
+  version="SELECT version_num FROM alembic_version"
+  check "backup" backup create
+  file=$(latest_backup)
+  check "it can be read with the private key" restore verify "$file"
+  check "its time is in the metrics" drill key_a backup-age 300
+  check "it is encrypted, and only its owner may read the file" backup_shell \
+    "head -c 21 $file | grep age-encryption.org && [ \$(stat -c %a $file) = 600 ]"
+  check "the role for backups cannot write" refused "read-only|permission denied" compose exec -T \
+    -e PGPASSWORD="$(secret backup_password)" -e PGSSLROOTCERT=/ca.pem postgres psql -X -q \
+    "host=postgres user=ragforge_backup dbname=ragforge sslmode=require" -c "DELETE FROM documents"
+  backup_shell "head -c -200 $file >ragforge-20200101T000000Z.dump.age"
+  check "a truncated backup is noticed" refused "cannot be read" \
+    restore verify ragforge-20200101T000000Z.dump.age
+  check "a database with tables is never overwritten" refused "only into an empty one" \
+    restore restore "$file"
+  check "a failing backup is reported" refused "could not translate|failed" \
+    compose run --rm -T -e RAGFORGE_BACKUP_DATABASE=missing backup create
+  check "and leaves no file" test "$(backup_shell 'ls -A | grep -c partial || true')" = 0
+  check "old backups are deleted" compose run --rm -T -e RAGFORGE_BACKUP_KEEP=1 backup create
+  check "only the newest is left" test "$(restore list | wc -l)" = 1
+  file=$(latest_backup)
+
+  before=$(row_counts ragforge)
+  check "empty database for a restore test" recovery_database
+  check "restored beside the running service" restore_into recovery "$file"
+  check "every table has all its rows" test "$(row_counts recovery)" = "$before"
+  check "grants reapplied" apply_roles recovery
+  check "schema of the previous release" recovery_migrate alembic downgrade 20261223_0008
+  check "backup before the migration" \
+    compose run --rm -T -e RAGFORGE_BACKUP_DATABASE=recovery backup create
+  file=$(latest_backup)
+  psql_admin -d recovery -c "CREATE TABLE usage_rollups (in_the_way int)"
+  check "a migration that fails is reported" refused "already exists" recovery_migrate
+  check "and changed nothing" test "$(psql_admin -At -d recovery -c "$version")" = 20261223_0008
+  psql_admin -d recovery -c "DROP TABLE usage_rollups"
+  check "after the repair it completes" recovery_migrate
+  psql_admin -d recovery -c "TRUNCATE chunks CASCADE"
+  check "data destroyed after the migration" \
+    test "$(psql_admin -At -d recovery -c "SELECT count(*) FROM chunks")" = 0
+  check "empty database again" recovery_database
+  check "backup from before the migration restored" restore_into recovery "$file"
+  check "and migrated" recovery_migrate
+  check "every table has all its rows again" test "$(row_counts recovery)" = "$before"
+  check "the schema is complete" recovery_migrate alembic check
+  psql_admin -d postgres -c "DROP DATABASE recovery WITH (FORCE)"
+}
+
+drill_llm() { # simulated providers: no request leaves this machine
+  check "the primary provider answers" drill key_a answers groq 4 10
+  check "it is down" drill key_a llm groq down
+  check "the fallback answers" drill key_a answers openai 1 10
+  check "also under load" drill key_a answers openai 8 10
+  check "readiness and metrics say so" drill key_a gauge ragforge_llm_primary_paused 1
+  drill key_a llm groq down
+  check "further questions do not wait for the primary" drill key_a answers openai 8 5
+  check "it is hardly asked any more" drill key_a calls groq 0 1
+  check "it works again" drill key_a llm groq ok
+  check "answers return to it" drill key_a back groq 45
+  check "metrics say so" drill key_a gauge ragforge_llm_primary_paused 0
+  check "it accepts requests but never answers" drill key_a llm groq hang
+  # Its timeout is 30 s, a query may take 60 s.
+  check "questions still get an answer" drill key_a answers openai 3 45
+  check "the next ones without waiting" drill key_a answers openai 8 5
+  drill key_a llm groq ok
+  check "answers return to the primary" drill key_a back groq 75
+  check "it limits the rate" drill key_a llm groq limited
+  check "the fallback answers" drill key_a answers openai 2 10
+  check "both are down" drill key_a llm openai down
+  check "an error, never an invented answer" drill key_a unanswered 503
+  drill key_a llm openai ok
+  drill key_a llm groq ok
+  check "answers return to the primary" drill key_a back groq 45
+  drill key_a llm openai ok
+  check "the key of the primary is refused" drill key_a llm groq refused
+  check "that is an error to repair" drill key_a unanswered 500
+  check "the fallback does not hide it" drill key_a calls openai 0 0
+  drill key_a llm groq ok
+  check "everything is normal" drill key_a answers groq 4 10
+}
+
+drill_alerts() {
+  backup_shell "rm -f /status/last" # as if no backup had ever been made
+  check "Prometheus and Alertmanager accept their files" \
+    compose up -d --wait --wait-timeout 90 prometheus alertmanager
+  check "the heartbeat leaves the host" drill key_a alert heartbeat RagforgeWatchdog 40
+  check "no backup yet: ticket" drill key_a alert ticket "TICKET: RagforgeBackupMissing" \
+    "First: docker compose run" "operations.md#backup" 60
+  check "backup" backup create
+  check "ticket closed" drill key_a alert ticket "RESOLVED: RagforgeBackupMissing" 60
+  drill key_a llm groq down
+  check "questions while the primary LLM is down" drill key_a answers openai 4 10
+  check "ticket" drill key_a alert ticket "TICKET: RagforgeLlmPrimaryDown" 60
+  drill key_a llm groq ok
+  check "answers return to the primary" drill key_a back groq 45
+  check "ticket closed" drill key_a alert ticket "RESOLVED: RagforgeLlmPrimaryDown" 60
+  check "API stopped" compose stop api
+  check "somebody is woken up" drill key_a alert page "PAGE: RagforgeApiDown" \
+    "First: docker compose ps api" "operations.md#api-down" 60
+  check "API started" apps_up
+  check "and told that it is over" drill key_a alert page "RESOLVED: RagforgeApiDown" 60
+  check "tickets never went to the page channel" refused "received: " \
+    drill key_a alert page RagforgeBackupMissing 1
+  check "no message was sent twice" drill key_a alerts-once ticket page
+  check "memory of the monitoring" docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' \
+    "$(compose ps -q prometheus)" "$(compose ps -q alertmanager)"
+  compose rm -sf prometheus alertmanager
+}
+
+drill_replicas() { # limits hold for all containers together
+  local port=$RAGFORGE_API_PORT
+  export RAGFORGE_API_REPLICAS=2 RAGFORGE_API_PORT=$port-$((port + 1))
+  check "two API containers" apps_up
+  check "they admit as much as one" drill key_b replicas 2 600
+  check "both answer questions" drill key_a answers groq 8 10
+  check "smoke test" smoke
+  export RAGFORGE_API_REPLICAS=1 RAGFORGE_API_PORT=$port
+  check "back to one" apps_up
+  check "it admits the whole limit" drill key_b replicas 1 600
+}
+
 drill_shutdown() {
   check "documents accepted" drill key_a load shutdown 60
   check "indexer stops cleanly while working" stops_cleanly indexer
@@ -468,7 +641,7 @@ drill_rollback() { # the previous application release on the next release's sche
 }
 
 deploy_script() { # image: the real deploy.sh on the rehearsal's compose project
-  COMPOSE_PATH_SEPARATOR=: COMPOSE_FILE=compose.production.yml:rehearsal/compose.yml \
+  COMPOSE_PATH_SEPARATOR=: COMPOSE_FILE=$FILES \
     COMPOSE_PROJECT_NAME=ragforge-rehearsal COMPOSE_PROGRESS=quiet \
     RAGFORGE_ALLOW_LOCAL_IMAGE=1 RAGFORGE_STATE_FILE="$WORK/deployed-image" \
     RAGFORGE_SMOKE_API_KEY=$(secret key_a) \
@@ -479,7 +652,24 @@ drill_release() {
   local broken=ragforge:rehearsal-broken
   check "a tag is refused" refused "deploy a digest" env RAGFORGE_SMOKE_API_KEY=x \
     RAGFORGE_SMOKE_METRICS_TOKEN=x bash ./deploy.sh ragforge:latest
-  check "deploy.sh deploys and verifies" deploy_script "$RAGFORGE_IMAGE"
+  local backups version previous=${REHEARSAL_PREVIOUS_IMAGE:-}
+  if [ -n "$previous" ]; then # a real rollback: the release before this one on this schema
+    check "the previous release is deployed" deploy_script "$previous"
+    check "it runs" test "$(running_image)" = "$previous"
+  fi
+  backups=$(restore list | wc -l)
+  check "a release without a migration" deploy_script "$RAGFORGE_IMAGE"
+  check "needs no backup" test "$(restore list | wc -l)" = "$backups"
+  version=$(sql "SELECT version_num FROM alembic_version")
+  sql "UPDATE alembic_version SET version_num = '20991231_9999'"
+  check "back to a release older than the schema" deploy_script "$RAGFORGE_IMAGE"
+  check "which leaves the schema alone" \
+    test "$(sql "SELECT version_num FROM alembic_version")" = 20991231_9999
+  sql "UPDATE alembic_version SET version_num = '$version'"
+  check "schema of the previous release" migrate alembic downgrade 20261223_0008
+  check "deploy.sh migrates, deploys and verifies" deploy_script "$RAGFORGE_IMAGE"
+  check "after a backup" test "$(restore list | wc -l)" = $((backups + 1))
+  check "roles after the migration" apply_roles
   printf 'FROM %s\nCMD ["false"]\n' "$RAGFORGE_IMAGE" | docker build -q -t "$broken" - >/dev/null
   check "a broken release is reported and undone" \
     refused "Returned to $RAGFORGE_IMAGE" deploy_script "$broken"
@@ -489,12 +679,12 @@ drill_release() {
   docker image rm "$broken" >/dev/null
 }
 
-DRILLS="privileges uploads qdrant_loss kafka_loss credentials interrupted_migration shutdown rollback release postgres_loss"
+DRILLS="privileges uploads llm alerts replicas qdrant_loss kafka_loss credentials interrupted_migration backup shutdown rollback release postgres_loss"
 
 down() {
   [ -f "$WORK/secrets/qdrant_api_key" ] || create_secrets
   load_secrets
-  compose --profile setup --profile ops --profile migrate down -v --remove-orphans
+  compose --profile setup --profile ops --profile migrate --profile backup --profile restore down -v --remove-orphans
   rm -rf "$WORK"
 }
 

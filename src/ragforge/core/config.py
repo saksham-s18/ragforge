@@ -468,29 +468,36 @@ class Settings(BaseSettings):
         ge=0,
         description="Characters repeated where a long paragraph is divided",
     )
+    api_replicas: int = Field(
+        default=1,
+        ge=1,
+        description="API processes behind the load balancer. Each enforces its share of the "
+        "RATE_LIMIT_* settings and of MAX_CONCURRENT_QUERIES_PER_TENANT, so that together they "
+        "never admit more than configured",
+    )
     rate_limit_query_per_minute: int = Field(
-        default=300, ge=0, description="Queries per tenant per minute, per API process"
+        default=300, ge=0, description="Queries per tenant per minute, by all API processes"
     )
     rate_limit_ingest_per_minute: int = Field(
-        default=1_200, ge=0, description="Ingest requests per tenant per minute, per API process"
+        default=1_200, ge=0, description="Ingest requests per tenant per minute, by all processes"
     )
     rate_limit_other_per_minute: int = Field(
         default=600,
         ge=0,
-        description="Delete, job-status and replay requests per tenant per minute, per process",
+        description="Delete, job-status and replay requests per tenant per minute, all processes",
     )
     rate_limit_auth_failures_per_minute: int = Field(
         default=60,
         ge=0,
         description=(
-            "Failed authentications per client address per minute, per process; further "
+            "Failed authentications per client address per minute, by all processes; further "
             "requests from that address get 429 before any credential lookup"
         ),
     )
     max_concurrent_queries_per_tenant: int = Field(
         default=16,
         ge=0,
-        description="Queries one tenant may have in flight in one API process",
+        description="Queries one tenant may have in flight in all API processes",
     )
     tenant_max_documents: int = Field(
         default=100_000, ge=0, description="Live documents one tenant may store"
@@ -527,6 +534,12 @@ class Settings(BaseSettings):
         default=15.0,
         ge=0.0,
         description="How long the PostgreSQL backlog gauges on /metrics are reused",
+    )
+    backup_status_file: str | None = Field(
+        default=None,
+        description="File that deploy/backup writes after every successful backup. /metrics then "
+        "reports its age, so that a missing backup raises an alert. Leave it unset with managed "
+        "backups",
     )
     allow_insecure_transport: bool = Field(
         default=False,

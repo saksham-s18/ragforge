@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 # How long a fallback that refused its credentials is left alone. Every call would fail and
 # only delay the answer to the client; asking again later notices a key that works again.
 _REFUSED_PAUSE_SECONDS = 900.0
+# A primary provider that failed this often in a row is not asked for a while, if there is a
+# fallback: when it hangs, every question would first wait for its timeout. Then one request
+# tries it again while the others stay with the fallback.
+_FAILURES_BEFORE_PAUSE = 3
+_PRIMARY_PAUSE_SECONDS = 30.0
 
 
 def _failure(exc: LLMError) -> str:
@@ -63,8 +68,46 @@ class LLMRouter:
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
         self._fallback_paused_until = 0.0
+        self._primary_failures = 0
+        self._primary_paused_until = 0.0
         if metrics is not None and fallback_provider is not None:
             metrics.set_llm_fallback_available(True)
+            metrics.set_llm_primary_paused(False)
+
+    def _pause_primary(self) -> bool:
+        """Whether this request should leave the primary provider alone."""
+        if self.fallback_provider is None or self._primary_failures < _FAILURES_BEFORE_PAUSE:
+            return False
+        now = time.monotonic()
+        if now < self._primary_paused_until:
+            return True
+        self._primary_paused_until = now + _PRIMARY_PAUSE_SECONDS  # this request tries it
+        return False
+
+    def _primary_answered(self) -> None:
+        if self._primary_failures >= _FAILURES_BEFORE_PAUSE:
+            logger.info(
+                "Primary LLM provider '%s' answers again", self.primary_provider.provider_name
+            )
+        self._primary_failures = 0
+        if self._metrics is not None and self.fallback_provider is not None:
+            self._metrics.set_llm_primary_paused(False)
+
+    def _primary_failed(self) -> None:
+        self._primary_failures += 1
+        if self.fallback_provider is None or self._primary_failures < _FAILURES_BEFORE_PAUSE:
+            return
+        self._primary_paused_until = time.monotonic() + _PRIMARY_PAUSE_SECONDS
+        if self._primary_failures == _FAILURES_BEFORE_PAUSE:
+            logger.error(
+                "Primary LLM provider '%s' failed %d times in a row; answers come from the "
+                "fallback, and it is tried again every %.0f seconds",
+                self.primary_provider.provider_name,
+                _FAILURES_BEFORE_PAUSE,
+                _PRIMARY_PAUSE_SECONDS,
+            )
+        if self._metrics is not None:
+            self._metrics.set_llm_primary_paused(True)
 
     def _usable_fallback(self) -> BaseLLMProvider | None:
         if self.fallback_provider is None:
@@ -166,61 +209,55 @@ class LLMRouter:
             AllLLMProvidersFailedError: When both primary and fallback providers fail.
         """
         primary_name = self.primary_provider.provider_name
-        logger.debug(
-            "Routing generation request to primary provider '%s'",
-            primary_name,
-        )
+        fallback_exc: Exception | None = None
+        if self._pause_primary() and (fallback := self._usable_fallback()) is not None:
+            try:
+                return await self._ask_fallback(fallback, request)
+            except Exception as exc:
+                fallback_exc = exc  # the paused provider is better than no answer
 
         try:
             response = await self._call(self.primary_provider, request)
-            logger.debug(
-                "Primary provider '%s' succeeded (model: %s)",
-                primary_name,
-                response.model,
-            )
+            self._primary_answered()
             return response
         except Exception as primary_exc:
             eligible = self.is_fallback_eligible(primary_exc)
-            fallback = self._usable_fallback() if eligible else None
-            if fallback is None:
-                # Fast fail for non-transient errors, programming bugs, or when no fallback exists
-                logger.debug(
-                    "Primary provider '%s' raised non-fallback eligible error or no fallback "
-                    "configured: %s",
+            if eligible:
+                self._primary_failed()
+            if fallback_exc is None:
+                fallback = self._usable_fallback() if eligible else None
+                if fallback is None:
+                    # Not transient, a programming error, or there is no fallback.
+                    raise
+                logger.warning(
+                    "Primary LLM provider '%s' failed with transient error: %s. "
+                    "Triggering fallback routing to '%s'.",
                     primary_name,
-                    primary_exc,
+                    getattr(primary_exc, "message", str(primary_exc)),
+                    fallback.provider_name,
                 )
-                raise
+                try:
+                    return await self._ask_fallback(fallback, request)
+                except Exception as exc:
+                    fallback_exc = exc
+            assert self.fallback_provider is not None
+            raise AllLLMProvidersFailedError(
+                f"Both primary provider '{primary_name}' and fallback provider "
+                f"'{self.fallback_provider.provider_name}' failed to generate an answer.",
+                primary_error=primary_exc,
+                fallback_error=fallback_exc,
+            ) from fallback_exc
 
-            fallback_name = fallback.provider_name
-            error_desc = getattr(primary_exc, "message", str(primary_exc))
-            logger.warning(
-                "Primary LLM provider '%s' failed with transient error: %s. "
-                "Triggering fallback routing to '%s'.",
-                primary_name,
-                error_desc,
-                fallback_name,
-            )
-
-            try:
-                fallback_response = await self._call(fallback, request)
-                self._fallback_answered()
-                logger.info(
-                    "Fallback provider '%s' succeeded following primary failure (model: %s)",
-                    fallback_name,
-                    fallback_response.model,
-                )
-                return fallback_response
-            except Exception as fallback_exc:
-                self._fallback_failed(fallback_name, fallback_exc)
-                logger.error(
-                    "Fallback provider '%s' also failed: %s",
-                    fallback_name,
-                    fallback_exc,
-                )
-                raise AllLLMProvidersFailedError(
-                    f"Both primary provider '{primary_name}' and fallback provider "
-                    f"'{fallback_name}' failed to generate an answer.",
-                    primary_error=primary_exc,
-                    fallback_error=fallback_exc,
-                ) from fallback_exc
+    async def _ask_fallback(
+        self, fallback: BaseLLMProvider, request: GenerationRequest
+    ) -> GenerationResponse:
+        name = fallback.provider_name
+        try:
+            response = await self._call(fallback, request)
+        except Exception as exc:
+            self._fallback_failed(name, exc)
+            logger.error("Fallback provider '%s' also failed: %s", name, exc)
+            raise
+        self._fallback_answered()
+        logger.info("Fallback provider '%s' answered (model: %s)", name, response.model)
+        return response

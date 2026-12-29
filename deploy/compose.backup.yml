@@ -1,0 +1,67 @@
+# Encrypted backups for a PostgreSQL that has no managed ones. Add it to the production file:
+#
+#   export COMPOSE_FILE=compose.production.yml:compose.backup.yml
+#   export RAGFORGE_BACKUP_DIR=/mnt/other-machine/ragforge   # must exist, writable by uid 10001
+#   docker compose run --rm backup create                    # every day, from cron
+#
+# With it, deploy.sh also makes a backup before every schema migration. Restoring:
+# docs/operations.md, Restore.
+x-backup: &backup
+  build: ./backup
+  image: ${RAGFORGE_BACKUP_IMAGE:-ragforge-backup}
+  env_file: ["${RAGFORGE_ENV_FILE:?set RAGFORGE_ENV_FILE}"]
+  profiles: ["backup"]
+  restart: "no"
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:size=16m,mode=1777,noexec,nosuid,nodev"]
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 32
+  mem_limit: 256m
+  logging:
+    driver: json-file
+    options: { max-size: "5m", max-file: "3" }
+
+services:
+  backup:
+    <<: *backup
+    command: ["create"]
+    environment:
+      RAGFORGE_BACKUP_KEEP: ${RAGFORGE_BACKUP_KEEP:-14}
+    secrets:
+      - { source: backup_database_url, target: DATABASE_URL }
+      - { source: backup_public_key, target: BACKUP_KEY }
+    volumes:
+      - &files
+        type: bind
+        source: ${RAGFORGE_BACKUP_DIR:?set RAGFORGE_BACKUP_DIR to an existing directory}
+        target: /backups
+        bind: { create_host_path: false }
+      - backup-status:/status
+
+  # Needs the private key: bring the file for the restore and remove it afterwards.
+  restore:
+    <<: *backup
+    profiles: ["restore"]
+    command: ["list"]
+    secrets:
+      - { source: migrator_database_url, target: DATABASE_URL }
+      - { source: backup_private_key, target: BACKUP_KEY }
+    volumes:
+      - <<: *files
+        read_only: true
+
+  api:
+    environment:
+      RAGFORGE_BACKUP_STATUS_FILE: /status/last
+    volumes: ["backup-status:/status:ro"]
+
+volumes:
+  # Size and time of the last backup, for /metrics. No data.
+  backup-status:
+
+secrets:
+  backup_database_url: { file: "${RAGFORGE_SECRETS:?set RAGFORGE_SECRETS}/backup_database_url" }
+  backup_public_key: { file: "${RAGFORGE_SECRETS}/backup_public_key" }
+  backup_private_key: { file: "${RAGFORGE_BACKUP_PRIVATE_KEY:-/nonexistent/backup-private-key}" }

@@ -34,6 +34,10 @@ class PipelineBacklog:
     jobs_oldest_unfinished_seconds: float
     jobs_failed: int
     migrations_open: int
+    # Resources of the server: its connections (all databases) and the size of this database.
+    database_connections: int = 0
+    database_max_connections: int = 0
+    database_size_bytes: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -73,7 +77,10 @@ _BACKLOG_SQL = text(
       (SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)
          FROM indexing_jobs WHERE status IN ('pending', 'running')),
       (SELECT count(*) FROM indexing_jobs WHERE status = 'failed'),
-      (SELECT count(*) FROM embedding_migrations WHERE status IN ('running', 'activated'))
+      (SELECT count(*) FROM embedding_migrations WHERE status IN ('running', 'activated')),
+      (SELECT coalesce(sum(numbackends), 0) FROM pg_stat_database),
+      current_setting('max_connections')::int,
+      pg_database_size(current_database())
     """
 )
 
@@ -152,6 +159,9 @@ class PostgresOperations:
             jobs_oldest_unfinished_seconds=max(0.0, float(row[6])),
             jobs_failed=int(row[7]),
             migrations_open=int(row[8]),
+            database_connections=int(row[9]),
+            database_max_connections=int(row[10]),
+            database_size_bytes=int(row[11]),
         )
 
     async def tenant_usage(self, tenant_id: UUID) -> TenantUsage:

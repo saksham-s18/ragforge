@@ -196,8 +196,12 @@ def _render_operations(
         )
 
 
-def render_prometheus(metrics: PipelineMetrics, backlog: dict[str, Any] | None) -> str:
-    """Prometheus text exposition of the process metrics and the PostgreSQL backlog."""
+def render_prometheus(
+    metrics: PipelineMetrics,
+    backlog: dict[str, Any] | None,
+    resources: dict[str, float] | None = None,
+) -> str:
+    """Prometheus text of the process metrics, the PostgreSQL backlog and other gauges."""
     snapshot = metrics.snapshot()
     out: list[str] = []
 
@@ -253,6 +257,9 @@ def render_prometheus(metrics: PipelineMetrics, backlog: dict[str, Any] | None) 
     family(up, "gauge", [_line(up, int(backlog is not None))])
     for key, value in (backlog or {}).items():
         family(f"ragforge_{key}", "gauge", [_line(f"ragforge_{key}", value)])
+    for key, value in (resources or {}).items():
+        name = f"ragforge_{key}"
+        family(name, "counter" if key.endswith("_total") else "gauge", [_line(name, value)])
     return "\n".join(out) + "\n"
 
 

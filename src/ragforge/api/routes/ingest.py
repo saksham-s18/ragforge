@@ -35,6 +35,7 @@ from ragforge.core.config import (
     unwrap_secret,
 )
 from ragforge.core.metrics import PipelineMetrics
+from ragforge.core.resources import backup_status, container_usage
 from ragforge.domain.enums import ApiScope, MimeType
 from ragforge.ports.embeddings import BaseEmbeddingProvider
 from ragforge.services.api_credentials import ApiCredentialService
@@ -421,9 +422,12 @@ async def get_pipeline_metrics(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
     """Prometheus text when the client accepts text/plain or OpenMetrics, else JSON."""
-    _authorize_metrics(request, effective_settings(request, settings))
+    app_settings = effective_settings(request, settings)
+    _authorize_metrics(request, app_settings)
     backlog = await get_pipeline_backlog(request)
+    resources = {**container_usage(), **backup_status(app_settings.backup_status_file)}
     accept = request.headers.get("Accept", "")
     if "text/plain" in accept or "openmetrics" in accept:
-        return Response(render_prometheus(metrics, backlog), media_type=PROMETHEUS_CONTENT_TYPE)
-    return JSONResponse({**metrics.snapshot(), "backlog": backlog})
+        text = render_prometheus(metrics, backlog, resources)
+        return Response(text, media_type=PROMETHEUS_CONTENT_TYPE)
+    return JSONResponse({**metrics.snapshot(), "backlog": backlog, "resources": resources})

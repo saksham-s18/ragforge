@@ -56,12 +56,18 @@ services:
       RAGFORGE_SECRETS_DIR: /run/secrets
       # The reverse proxy in front of this port; its X-Forwarded-For is trusted.
       FORWARDED_ALLOW_IPS: ${RAGFORGE_TRUSTED_PROXIES:-127.0.0.1}
+      # Every container enforces its share of the tenant limits.
+      RAGFORGE_API_REPLICAS: ${RAGFORGE_API_REPLICAS:-1}
+    deploy:
+      replicas: ${RAGFORGE_API_REPLICAS:-1}
     secrets:
       - { source: database_url, target: RAGFORGE_DATABASE_URL }
       - { source: qdrant_api_key, target: RAGFORGE_QDRANT_API_KEY }
       - { source: llm_api_key, target: "${RAGFORGE_LLM_KEY_NAME:-GROQ_API_KEY}" }
+      - { source: llm_fallback_api_key, target: "${RAGFORGE_LLM_FALLBACK_KEY_NAME:-UNUSED}" }
       - { source: metrics_token, target: RAGFORGE_METRICS_TOKEN }
-    # Loopback only: TLS termination and the public port belong to the reverse proxy.
+    # Loopback only: TLS termination and the public port belong to the reverse proxy. Several
+    # replicas need a range of as many ports, for example RAGFORGE_API_PORT=8000-8001.
     ports: ["127.0.0.1:${RAGFORGE_API_PORT:-8000}:8000"]
     stop_grace_period: 35s
     healthcheck:
@@ -123,6 +129,7 @@ services:
       - { source: qdrant_api_key, target: RAGFORGE_QDRANT_API_KEY }
       - { source: kafka_password, target: RAGFORGE_KAFKA_SASL_PASSWORD }
       - { source: llm_api_key, target: "${RAGFORGE_LLM_KEY_NAME:-GROQ_API_KEY}" }
+      - { source: llm_fallback_api_key, target: "${RAGFORGE_LLM_FALLBACK_KEY_NAME:-UNUSED}" }
       - { source: metrics_token, target: RAGFORGE_METRICS_TOKEN }
     mem_limit: ${RAGFORGE_OPS_MEMORY:-1g}
 
@@ -132,4 +139,8 @@ secrets:
   qdrant_api_key: { file: "${RAGFORGE_SECRETS}/qdrant_api_key" }
   kafka_password: { file: "${RAGFORGE_SECRETS}/kafka_password" }
   llm_api_key: { file: "${RAGFORGE_SECRETS}/llm_api_key" }
+  # Compose has no optional secrets: without a fallback provider the primary key stands in,
+  # under a name that nothing reads.
+  llm_fallback_api_key:
+    file: "${RAGFORGE_SECRETS}/${RAGFORGE_LLM_FALLBACK_KEY_NAME:+fallback_}llm_api_key"
   metrics_token: { file: "${RAGFORGE_SECRETS}/metrics_token" }

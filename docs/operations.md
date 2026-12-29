@@ -78,6 +78,20 @@ the file needs more than the [limits](documents.md#limits) allow. Many `crashed`
 something kills processes; the log has the exit code. A file that fails never affects others.
 Under attack, switch uploads off; questions continue.
 
+### Primary LLM provider down
+
+`ragforge_llm_primary_paused` is 1. After three failures in a row (timeout, rate limit, server error)
+questions go to the fallback at once, and one question tries the primary every 30 seconds. Answers
+return to it by themselves. Do nothing but read the provider's status page and watch the
+[cost](#llm-cost). Without traffic the metric keeps its last value.
+
+- Without a fallback, clients get 503 while the provider is down. For a long outage, make the other
+  provider the primary: `RAGFORGE_LLM_PROVIDER`, `RAGFORGE_LLM_MODEL` and the key file, then restart
+  the API. The data then goes to that provider: check that your contracts allow it.
+- A *refused key* or an invalid request is never passed to the fallback: it has to be repaired.
+- `RAGFORGE_LLM_TIMEOUT` (30 s) must stay well below `RAGFORGE_QUERY_TIMEOUT_SECONDS` (60 s).
+  Otherwise the time is over before the fallback is asked. `config check` warns.
+
 ### LLM fallback refused
 
 The fallback provider rejects its API key (`ragforge_llm_fallback_available` 0, `/health/ready`
@@ -86,6 +100,28 @@ The fallback provider rejects its API key (`ragforge_llm_fallback_available` 0, 
 restart the API, or set `RAGFORGE_LLM_FALLBACK_PROVIDER` to an empty value. Without a key there is no
 fallback; `config check --role api` warns about it. Check a new key with the provider's own tools:
 RAGForge makes no test call, because it would cost money.
+
+### LLM cost
+
+`ragforge usage tenants --days 1` shows who causes it, `usage report --tenant-id ID --by model` with
+which model. The figures are estimates from `RAGFORGE_LLM_PRICES`; the invoice decides. To limit it:
+lower `RAGFORGE_RATE_LIMIT_QUERY_PER_MINUTE` (all tenants) or revoke the key that is misused. RAGForge
+only reports: **it does not stop at a budget.** Set a spending limit at the provider as well.
+
+`RagforgeLlmCostUnknown`: a model has no price. Add it, or the estimate is too low.
+
+### Resources
+
+- *Memory of an API container*: `ragforge_container_memory_bytes` against
+  `..._limit_bytes`. Expected are up to 640 MB for the service and 192 MB for each extraction
+  ([calculation](documents.md#memory)). It should fall after uploads end. If it only ever grows,
+  restart the container and report it as a defect.
+- *The kernel ended a process*: usually a file extraction, which goes first; that upload got an
+  error and nothing else was affected. Raise `RAGFORGE_API_MEMORY`.
+- *Database connections*: every process holds up to `POOL_SIZE + MAX_OVERFLOW`
+  ([sum](capacity.md#what-limits-what)). Other users of the server count too.
+- Growth: `ragforge_database_size_bytes`. The disks of the data services, and the publisher and
+  indexer containers, have no metric here: use those of the provider and `docker stats`.
 
 ### Slow queries
 
@@ -134,6 +170,22 @@ for all API processes. Then create a new one.
 `ops embeddings status MIGRATION_ID` and the
 [migration runbook](../README.md#recovery-runbook).
 
+### Monitoring
+
+`compose.monitoring.yml` runs Prometheus and Alertmanager on loopback, without a login. From your
+machine: `ssh -L 9090:127.0.0.1:9090 -L 9093:127.0.0.1:9093 HOST`.
+
+- The outside service reports a missing heartbeat: the host, Prometheus or Alertmanager is down,
+  or the host cannot reach the Internet. `docker compose ps`, then the API itself.
+- Silence an alert during planned work in Alertmanager (port 9093), with an end time.
+- Test the channels after every change of a URL, at least quarterly. This must reach a person:
+
+  ```bash
+  docker compose exec alertmanager amtool --alertmanager.url=http://127.0.0.1:9093 alert add \
+    RagforgeTest severity=page --annotation=summary="This is a test" \
+    --annotation=action=none --annotation=runbook=docs/operations.md
+  ```
+
 ## Incidents
 
 ### PostgreSQL down
@@ -176,26 +228,74 @@ ops ops requeue-unfinished --older-than-seconds 0
 
 Only PostgreSQL needs a backup, plus the secrets and `production.env` in a password store.
 
-- Managed PostgreSQL: enable automated backups with point-in-time recovery. The loss after a
-  disaster is then the provider's figure, typically minutes.
-- Otherwise: `pg_dump -Fc` at least daily, stored on another machine, encrypted. The
-  loss is everything since the last dump.
+- **Managed PostgreSQL**: enable automated backups with point-in-time recovery. The loss after a
+  disaster is then the provider's figure, typically minutes. Prefer this.
+- **Otherwise** [compose.backup.yml](../deploy/compose.backup.yml): `pg_dump`, encrypted for a
+  public key. **The loss is everything since the last backup, up to a day**, and a restore takes
+  time in proportion to the data.
 
-A backup contains all documents. Protect it like the database. Restore one every quarter;
-`deploy/rehearsal/run.sh` shows that the procedure works, not that your backup does.
+Setting it up:
+
+1. On your own machine, not on the server: `age-keygen -o ragforge-backup.key`. Store that file in
+   two places outside the server. **Without it no backup can be read**; with it anyone can read them.
+2. On the server, in the secrets directory: the public key (`age1...`) as `backup_public_key`, and
+   `backup_database_url` with the role `ragforge_backup`. `roles.sql` creates the role when it gets
+   `-v backup_password=...`; it can read everything and change nothing.
+3. A directory **on another machine**, mounted and writable by user id 10001:
+
+   ```bash
+   export COMPOSE_FILE=compose.production.yml:compose.backup.yml RAGFORGE_BACKUP_DIR=/mnt/backups
+   docker compose build backup
+   docker compose run --rm backup create      # daily from cron, with these exports
+   docker compose up -d api                   # reports the time of the last backup from now on
+   ```
+
+`RAGFORGE_BACKUP_KEEP` (14) backups are kept. A failure ends with an error, leaves no file and
+keeps the old ones. No success for 26 hours raises `RagforgeBackupMissing`. With this file in
+`COMPOSE_FILE`, `deploy.sh` also makes a backup before every migration.
+
+A server that is broken into can delete the backups it can write: let the other machine keep its own
+copies or snapshots.
+
+### Restore test
+
+Every quarter, with a real backup, and on the server because it holds the data already. It does not
+touch the running service, but needs the disk space a second time:
+
+```bash
+psql "$ADMIN_URL" -c 'CREATE DATABASE recovery'     # then roles.sql on it
+export RAGFORGE_BACKUP_PRIVATE_KEY=/dev/shm/ragforge-backup.key   # bring it, remove it afterwards
+docker compose run --rm restore list
+docker compose run --rm restore verify FILE
+docker compose run --rm -e RAGFORGE_BACKUP_DATABASE=recovery restore restore FILE
+psql "$ADMIN_URL" -c 'DROP DATABASE recovery'
+```
+
+Write down the duration: it is your real recovery time.
 
 ### Restore
 
 1. `compose stop api publisher indexer`
 2. New empty server and database, then `roles.sql`.
-3. `pg_restore --exit-on-error -d ragforge ragforge.dump` (or the provider's restore), then
-   `roles.sql` again.
+3. `compose run --rm restore restore FILE` with the private key as above (or the provider's
+   restore), then `roles.sql` again. It refuses a database that has tables, and a restore that
+   fails leaves it empty.
 4. `compose run --rm migrate`: does nothing if the backup is from this release.
-5. `compose up -d --wait`
+5. `compose up -d --wait api publisher indexer`
 6. `ops reconcile --all --repair`: removes vectors of documents that are newer than the
    backup and creates missing ones.
 7. Smoke test. API keys created after the backup do not exist any more, and keys revoked
    after it **work again: revoke them again**.
+
+### A migration failed or destroyed data
+
+- *It failed*: the previous release keeps serving. Every migration but `0008` is one transaction, so
+  nothing changed; `0008` continues where it stopped. Repair the cause and run
+  `compose run --rm migrate` again.
+- *The new release is bad, the data is right*: `deploy.sh` with the previous digest. Leave the schema.
+- *Data is destroyed or wrong*: stop the applications, make a backup of the present state, and
+  [restore](#restore) the backup from before the migration into a new database. Everything
+  written since then is lost: decide that with the owner of the data.
 
 ### Disaster recovery
 
@@ -234,9 +334,13 @@ re-embedding, both proportional to the amount of text.
 | Drill | What it proves |
 |---|---|
 | `privileges` | the application role cannot delete, alter or read files; unauthenticated or unencrypted access to the services is refused |
+| `llm` | answers continue while the primary provider is down, hangs or limits the rate, and return to it; a refused key is not hidden; if both fail there is an error, not an invented answer |
+| `alerts` | an outage reaches the right channel with the first step and the runbook, and its end too; the heartbeat leaves the host |
+| `replicas` | two API containers together admit no more than one |
+| `backup` | encryption, damaged files, deletion of old ones, restore beside the running service; a failed migration changes nothing; data destroyed after one comes back |
 | `qdrant_loss`, `kafka_loss`, `postgres_loss` | recovery as described above, with the documents checked before and after |
 | `credentials` | rotation of client keys, database passwords and the Qdrant key |
 | `interrupted_migration` | a schema migration killed half-way is completed by running it again |
 | `shutdown` | no lost work or broken answers when containers stop under load |
 | `rollback` | the application works on the schema of a later release |
-| `release` | `deploy.sh` updates, and returns to the previous image when the new one is broken |
+| `release` | `deploy.sh` makes a backup, migrates and updates, and returns to the previous image when the new one is broken |

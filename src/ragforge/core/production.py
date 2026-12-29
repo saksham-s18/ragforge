@@ -131,6 +131,15 @@ def _api_issues(settings: Settings) -> list[ConfigIssue]:
                 "warning",
             )
         )
+    if fallback and settings.llm_timeout >= settings.query_timeout_seconds:
+        issues.append(
+            ConfigIssue(
+                "RAGFORGE_LLM_TIMEOUT",
+                "is not below RAGFORGE_QUERY_TIMEOUT_SECONDS: when the primary provider hangs, "
+                "queries end before the fallback is asked",
+                "warning",
+            )
+        )
     if settings.uploads_enabled and settings.ocr_enabled:
         if settings.extraction_max_memory_mb < _OCR_MEMORY_MB:
             issues.append(
