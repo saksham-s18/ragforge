@@ -32,10 +32,13 @@ RUN groupadd --system --gid 10001 ragforge \
  # Nothing is installed at runtime; removing pip removes its (vendored) attack surface.
  && python -m pip uninstall --yes pip \
  # Neither are these packages used. They had every critical and most high findings for which
- # Debian has no fix. SQLite stays: the Qdrant client imports it.
+ # Debian has no fix. SQLite stays: the Qdrant client imports it. The package openssl stays:
+ # it owns the links in /usr/lib/ssl through which Python finds the system CA certificates.
  && dpkg --purge --force-remove-essential --force-remove-protected --force-depends \
-    perl-base mount login util-linux bsdutils ncurses-bin openssl \
-    libmount1 libblkid1 libsmartcols1 liblastlog2-2
+    perl-base mount login util-linux bsdutils ncurses-bin \
+    libmount1 libblkid1 libsmartcols1 liblastlog2-2 \
+ # The rehearsal has its own CA and would not notice that the system's are missing.
+ && python -c "import ssl; assert ssl.get_default_verify_paths().cafile, 'no system CAs'"
 # Where compose.backup.yml mounts the volume with the time of the last backup. A new volume
 # takes over the owner of this directory.
 RUN install -d -o 10001 -g 10001 /status

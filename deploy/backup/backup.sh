@@ -34,7 +34,8 @@ connection() { # the URL as libpq variables: an argument would show the password
   PGHOST=${host%%:*} PGPORT=5432 PGDATABASE=${RAGFORGE_BACKUP_DATABASE:-${database%%\?*}}
   case $host in *:*) PGPORT=${host##*:} ;; esac
   PGSSLMODE=${RAGFORGE_DATABASE_SSL_MODE:-verify-full}
-  PGSSLROOTCERT=${RAGFORGE_DATABASE_SSL_ROOT_CERT:-system}
+  # The system CAs by path: libpq refuses the name "system" with verify-ca, which RAGForge accepts.
+  PGSSLROOTCERT=${RAGFORGE_DATABASE_SSL_ROOT_CERT:-/etc/ssl/certs/ca-certificates.crt}
   PGOPTIONS='-c client_min_messages=error'
   export PGUSER PGPASSWORD PGHOST PGPORT PGDATABASE PGSSLMODE PGSSLROOTCERT PGOPTIONS
 }

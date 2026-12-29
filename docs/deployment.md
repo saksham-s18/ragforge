@@ -97,7 +97,8 @@ With one broker, everything works, but a broker loss needs the
    Alertmanager. Create two chat webhooks, one for the channel that wakes somebody up
    (`alert_page_url`) and one that is read on working days (`alert_ticket_url`), and a check at an
    outside service that raises the alarm when it hears nothing (`alert_heartbeat_url`, expecting a
-   call every 5 minutes). Set the daily cost in `prometheus/alerts.yml` (`CHANGE-ME`). Then
+   call every 5 minutes). Set the daily cost in `prometheus/alerts.yml` (`CHANGE-ME`). Change these
+   files in your repository, not on the server: the release workflow overwrites them there. Then
    `docker compose up -d --wait prometheus alertmanager` and send a
    [test alert](operations.md#monitoring): only a message that arrived proves the setup.
 8. **Backups.** Set them up and restore one before the first real document
@@ -120,6 +121,13 @@ are healthy and runs the smoke test. If the new image does not start or fails th
 test, the previous image is started again and the script ends with an error. The API is
 unavailable for a few seconds while its container is replaced (one host, one port); queries
 in flight are completed first.
+
+After an update, `deploy.sh` leaves two things to you:
+
+```bash
+docker compose build --no-cache backup                                 # current script and packages
+docker compose up -d --force-recreate --wait prometheus alertmanager   # new rules and routes
+```
 
 ## Schema migrations and rollback
 
@@ -164,7 +172,7 @@ accepted before, set `RAGFORGE_EXTRACTION_MAX_MEMORY_MB` and `RAGFORGE_API_MEMOR
 M2.7 changes the meaning of the tenant limits: they now hold for all API containers together. With
 one container nothing changes. If you run several, set `RAGFORGE_API_REPLICAS`, or each still admits
 the whole limit. A slow primary LLM provider is no longer asked twice when there is a fallback. The
-image has Python 3.14 and no longer contains `perl`, `mount`, `login` or the `openssl` command.
+image has Python 3.14 and no longer contains `perl`, `mount` or `login`.
 
 Before an update from M1.8 or older, set the new required settings (`config check` lists
 them): TLS modes, Qdrant key, metrics token, and `RAGFORGE_RATE_LIMIT_*` or quotas if the

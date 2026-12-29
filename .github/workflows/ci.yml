@@ -58,6 +58,9 @@ jobs:
       - name: Run Pytest test suite
         run: uv run pytest
 
+      - name: Tests on the oldest supported Python
+        run: uv run --isolated --locked --all-extras --python 3.12 pytest -q
+
       - name: Evaluation datasets and CLI, without network
         env:
           RAGFORGE_EMBEDDING_PROVIDER: deterministic
