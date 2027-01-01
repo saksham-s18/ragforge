@@ -79,6 +79,9 @@ class MemoryStore(BaseUsageStore):
         )
         return self.report_rows[:limit]
 
+    async def cost_since(self, start: datetime, tenant_id: UUID | None) -> int:
+        return 0
+
     async def compact(self, hourly_before: datetime, daily_before: datetime) -> tuple[int, int]:
         self.compactions.append((hourly_before, daily_before))
         return 0, 0

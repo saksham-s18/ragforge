@@ -40,6 +40,13 @@ class BaseUsageStore(ABC):
         """
 
     @abstractmethod
+    async def cost_since(self, start: datetime, tenant_id: UUID | None) -> int:
+        """Estimated cost in billionths of a dollar since ``start``, of one or all tenants.
+
+        ``start``: a midnight (UTC) within the hourly retention.
+        """
+
+    @abstractmethod
     async def compact(self, hourly_before: datetime, daily_before: datetime) -> tuple[int, int]:
         """Merge old hours into days and delete old days. Returns (hours merged, days deleted).
 

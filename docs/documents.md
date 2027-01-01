@@ -29,7 +29,8 @@ follows in the background; `GET /api/v1/jobs/{job_id}` shows its progress.
 
 ### Limits
 
-Each file is parsed in a process of its own that has no secrets and can be killed.
+Each file is parsed in a process of its own that can be killed, and that cannot reach secrets, the
+network or other processes on Linux ([how](security.md#files)).
 
 | Setting | Default | When exceeded |
 |---|---|---|

@@ -451,6 +451,7 @@ async def _answers(args: argparse.Namespace, settings: Settings) -> int:
         router = LLMRouter(
             budgeted(get_primary_llm_provider(settings)),
             budgeted(fallback) if fallback is not None else None,
+            retries=1,
         )
         generator = {
             "provider": settings.llm_provider,

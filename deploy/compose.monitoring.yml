@@ -50,6 +50,7 @@ services:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
       - --cluster.listen-address= # one instance
+      - --enable-feature=receiver-name-in-metrics # test_alerts.sh looks at each channel
     secrets: ["alert_page_url", "alert_ticket_url", "alert_heartbeat_url"]
     volumes:
       - ./prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro

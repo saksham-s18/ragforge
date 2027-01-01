@@ -30,7 +30,7 @@ distributes requests over the ports. What holds for all of them together, and wh
 | Large request bodies, connections (`--limit-concurrency` 256) | each container | the same |
 | Database connections | **the sum** | 20 for each more container; an alert fires at 80 % |
 | Calls to the LLM provider | none | RAGForge has no limit for all tenants together; the provider's limit then leads to the fallback |
-| LLM cost | none | [reported](operations.md#llm-cost), not limited |
+| LLM cost per day | **all containers** | counted in PostgreSQL; can be passed by what the other containers spend in 30 seconds ([cost](#cost)) |
 
 Measured in the rehearsal with a limit of 600 per minute: two containers admitted 636 of 1,200
 requests in 5 seconds, where 649 were allowed including what is refilled in that time. Without
@@ -148,6 +148,39 @@ These follow from the numbers above; they have not been run on a server.
 | Application host | 4 CPU, 8 GiB: 2 API, 1 publisher, 2 indexers | 8 CPU, 16 GiB: 3 API, 2 publishers, 3 indexers |
 | PostgreSQL | 2 CPU, 4 GiB | 4 CPU, 8 GiB |
 | Qdrant | 1 CPU, 1 GiB | 2 CPU, 4 GiB |
+
+## Limits for production
+
+Do not go beyond these without a measurement on your own host. They are the largest values that were
+measured (on a laptop), or follow from them as shown.
+
+| | Limit | Then |
+|---|---|---|
+| Chunks | 100,000 | measure search with your data before loading more |
+| Searches at once in one API container | 8; 19 to 29 hybrid searches per second at 100,000 chunks | a second container |
+| New documents per day | 70,000 of six chunks with two workers around the clock (0.85 per second); plan with half | more workers with cores of their own, up to 6 |
+| API containers | 2 were rehearsed | the share of each tenant in one container becomes small, see above |
+| Loss of Qdrant | 72,000 chunks can be embedded again in 4 hours with two workers (5 per second) | with more, Qdrant snapshots, or a longer [objective](operations.md#recovery-objectives) |
+| Answers per day | the budget | see below |
+
+## Cost
+
+An answer costs about $0.0011: 2,500 input and 400 output tokens on `openai/gpt-oss-120b` (assumed;
+`ragforge usage tenants` shows yours).
+
+| `RAGFORGE_LLM_DAILY_BUDGET_USD` | Answers per day | At most per month |
+|---|---|---|
+| 1 | 900 | $31 |
+| 10 | 9,000 | $310 |
+| 50 | 45,000 | $1,550 |
+
+Before each call RAGForge sets aside the most it can cost (all of `RAGFORGE_LLM_MAX_TOKENS`, about
+$0.004), so the last calls of a day are refused slightly below the limit. If the connection breaks or the
+time is up, the provider may have charged the call: then that amount counts as spent, for each attempt. A
+bad connection can thus use up the budget faster than the bill of the provider shows. With several containers the
+limit can be passed by what they spend within 30 seconds: 300 answers a minute are $0.17. One tenant
+can use up the budget of all: set `RAGFORGE_TENANT_LLM_DAILY_BUDGET_USD` as well. Commands of the
+operator (`ragforge evaluate`, `ops llm`) have a limit of their own and are not counted.
 
 ## Targets to start with
 

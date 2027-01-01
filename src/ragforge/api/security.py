@@ -181,6 +181,9 @@ async def authenticate_request(
         # without the scope says nothing about guessing.
         if exc.status_code == status.HTTP_403_FORBIDDEN and exc.detail == _FORBIDDEN_DETAIL:
             limiter.record_auth_failure(address, token)
+        denied = exc.__cause__
+        if isinstance(denied, ApiKeyAuthorizationError) and denied.tenant_id is not None:
+            limiter.check_denied(denied.tenant_id)
         raise
     if principal is not None:
         limiter.record_auth_success(token)

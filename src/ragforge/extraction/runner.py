@@ -1,8 +1,9 @@
 """Runs extractions in child processes with bounded time, memory and concurrency.
 
 Parsers of complex binary formats are the likeliest place for a crafted file to exhaust memory
-or hang. A separate process can be killed, and it gets neither the environment (database URL,
-provider keys) nor open connections of the API.
+or hang, or to run code of its author. A separate process can be killed, it gets neither the
+environment (database URL, provider keys) nor open connections of the API, and on Linux it can
+reach neither files, network nor other processes (see :mod:`ragforge.extraction.sandbox`).
 """
 
 import asyncio
@@ -31,6 +32,7 @@ from ragforge.domain.exceptions import (
     ExtractionCancelledError,
     ExtractionTimeoutError,
 )
+from ragforge.extraction import sandbox
 from ragforge.extraction.formats import detect_format
 from ragforge.extraction.gate import ExtractionGate
 from ragforge.extraction.model import (
@@ -74,8 +76,10 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
         max_per_tenant: int = 0,
         queue_timeout_seconds: float | None = None,
         metrics: PipelineMetrics | None = None,
+        sandbox_required: bool = False,
     ) -> None:
         self.limits = limits
+        self._sandbox_required = sandbox_required
         self.max_concurrent = max_concurrent
         self._metrics = metrics
         self._gate = ExtractionGate(
@@ -103,7 +107,7 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
         self._closed = True
         processes = list(self._processes)
         for process in processes:
-            process.kill()
+            _kill(process)
         for process in processes:
             await asyncio.to_thread(process.wait)
 
@@ -175,6 +179,7 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
             "mime": mime.value,
             "limits": self.limits.model_dump(mode="json"),
             "parent": os.getpid(),
+            "sandbox_required": self._sandbox_required,
         }
         output = await self._run(json.dumps(header).encode() + b"\n", data)
         try:
@@ -206,7 +211,7 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
             raise ExtractionTimeoutError(self._too_slow()) from exc
         finally:
             if not exchange.done():
-                process.kill()
+                _kill(process)
                 await asyncio.wait([exchange])
             self._processes.discard(process)
         if process.returncode == 0 and 0 < len(output) <= most:
@@ -222,6 +227,7 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
                 stderr=subprocess.PIPE,
                 env={k: os.environ[k] for k in _ENVIRONMENT if k in os.environ}
                 | {"PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join(_import_paths())},
+                process_group=None if sys.platform == "win32" else 0,  # its own, see _kill
             )
         except OSError as exc:  # no memory or no process ids left
             logger.error("Extraction process could not be started: %s", type(exc).__name__)
@@ -252,6 +258,18 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
             if code == -signal.SIGKILL and oom_kills() > killed_before:
                 return DocumentTooLargeError("The document needs too much memory.", kind="memory")
         return DocumentExtractionError(_Reply().message, kind="crashed")
+
+
+def _kill(process: subprocess.Popen[bytes]) -> None:
+    """End the process and all that it started: one of them could keep the pipes open.
+
+    On Windows, which has no sandbox either, only the process itself.
+    """
+    if sys.platform == "win32":
+        process.kill()
+    elif process.returncode is None:  # afterwards the id may belong to somebody else
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
 
 
 def _exchange(
@@ -285,11 +303,17 @@ def _exchange(
         thread.start()
     output = process.stdout.read(most + 1)
     if len(output) > most:
-        process.kill()
+        _kill(process)
     for thread in threads:
         thread.join()
     process.stdout.close()
     process.stderr.close()
+    if sys.platform == "linux":
+        # Wait without releasing its id, so that the group is certainly still the same one, and
+        # end what it may have left behind.
+        with contextlib.suppress(ChildProcessError):
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            _kill(process)
     process.wait()
     return output, errors.decode("utf-8", "replace")
 
@@ -306,6 +330,13 @@ def build_extractor(
     )
     if plan.problem is not None:
         logger.warning("File extraction is limited: %s", plan.problem)
+    if not sandbox.available():
+        logger.warning(
+            "This system cannot isolate file extraction (needs Linux with Landlock): %s",
+            "uploads are refused"
+            if settings.extraction_sandbox == "required"
+            else "a crafted file that exploits a parser could read the secrets of the service",
+        )
     if metrics is not None:
         metrics.set_extraction_plan(plan.concurrent, plan.memory_mb * 1024 * 1024)
     return SubprocessDocumentExtractor(
@@ -324,6 +355,7 @@ def build_extractor(
         max_per_tenant=settings.extraction_max_per_tenant,
         queue_timeout_seconds=settings.extraction_queue_timeout_seconds,
         metrics=metrics,
+        sandbox_required=settings.extraction_sandbox == "required",
     )
 
 

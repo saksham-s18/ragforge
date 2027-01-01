@@ -42,11 +42,16 @@ jobs:
         run: |
           echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >>"$GITHUB_OUTPUT"
           echo "revision=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
-      - name: Every CI job passed for this commit
+      - name: The commit was merged, and every CI job passed for it
         env:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ steps.name.outputs.revision }}
+          BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          # Checks also pass on branches that nobody reviewed.
+          position=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BRANCH...$REVISION" --jq .status)
+          echo "compared with $BRANCH: $position"
+          [ "$position" = identical ] || [ "$position" = behind ]
           for job in "CI Checks" "Dependencies and secrets" \
             "Live PostgreSQL, Qdrant and Kafka" "Image, scan and deployment rehearsal"; do
             conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REVISION/check-runs" -X GET \
@@ -108,7 +113,7 @@ jobs:
           # /opt/ragforge/deploy.env on the host exports the variables deploy.sh needs; the
           # settings and secrets themselves never pass through GitHub.
           tar -C deploy -c compose.production.yml compose.backup.yml compose.monitoring.yml \
-            deploy.sh smoke_test.py backup postgres prometheus |
+            deploy.sh test_alerts.sh smoke_test.py backup postgres prometheus |
             ssh -i ~/.ssh/id "$SSH_TARGET" 'tar -C /opt/ragforge -x'
           ssh -i ~/.ssh/id "$SSH_TARGET" \
             "set -a && . /opt/ragforge/deploy.env && set +a && bash /opt/ragforge/deploy.sh '$IMAGE'"

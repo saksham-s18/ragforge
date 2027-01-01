@@ -29,23 +29,47 @@ TextCrossEncoder(sys.argv[1], cache_dir='/models')" "$RERANKER_MODEL"; fi \
 FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 RUN groupadd --system --gid 10001 ragforge \
  && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin ragforge \
+ # Where compose.backup.yml mounts the volume with the time of the last backup. A new volume
+ # takes over the owner of this directory.
+ && install -d -o 10001 -g 10001 /status \
  # Nothing is installed at runtime; removing pip removes its (vendored) attack surface.
- && python -m pip uninstall --yes pip \
- # Neither are these packages used. They had every critical and most high findings for which
- # Debian has no fix. SQLite stays: the Qdrant client imports it. The package openssl stays:
- # it owns the links in /usr/lib/ssl through which Python finds the system CA certificates.
- && dpkg --purge --force-remove-essential --force-remove-protected --force-depends \
-    perl-base mount login util-linux bsdutils ncurses-bin \
-    libmount1 libblkid1 libsmartcols1 liblastlog2-2 \
- # The rehearsal has its own CA and would not notice that the system's are missing.
- && python -c "import ssl; assert ssl.get_default_verify_paths().cafile, 'no system CAs'"
-# Where compose.backup.yml mounts the volume with the time of the last backup. A new volume
-# takes over the owner of this directory.
-RUN install -d -o 10001 -g 10001 /status
+ && python -m pip uninstall --yes pip
+# Everything that serving, indexing and migrating do not need: package management, users and
+# login, mounting, shells and tools for people. These packages had most of the high findings for
+# which Debian has no fix. What is left of them: docs/security.md, Image.
+# Python modules without which nothing here fails go with the libraries they need. SQLite is one:
+# the Qdrant client imports it for its local mode, so an empty module takes its place.
+RUN set -eu; cd /usr/local/lib/python3.14 \
+ && rm lib-dynload/_curses*.so lib-dynload/readline.*.so lib-dynload/_uuid.*.so \
+    lib-dynload/_sqlite3.*.so lib-dynload/_dbm.*.so lib-dynload/_gdbm.*.so \
+ && rm -r sqlite3/* \
+ && echo 'def connect(*_, **__): raise RuntimeError("SQLite is not part of this image")' \
+    >sqlite3/__init__.py \
+ # The packages' scripts would prepare for a next installation; there is none.
+ && rm /var/lib/dpkg/info/*.prerm /var/lib/dpkg/info/*.postrm /var/lib/dpkg/info/*.postinst \
+ && dpkg --purge --no-triggers \
+    --force-remove-essential --force-remove-protected --force-depends \
+    apt sqv debian-archive-keyring libapt-pkg7.0 libseccomp2 \
+    adduser passwd login login.defs libpam-runtime libpam-modules libpam-modules-bin libpam0g \
+    libsemanage2 libsemanage-common libsepol2 libaudit1 libaudit-common libcap-ng0 libbsd0 \
+    mount util-linux bsdutils libmount1 libblkid1 libsmartcols1 liblastlog2-2 libuuid1 \
+    bash ncurses-bin ncurses-base libncursesw6 libtinfo6 libreadline8t64 readline-common \
+    perl-base tar sed openssl openssl-provider-legacy gcc-14-base \
+    libsqlite3-0 libdb5.3t64 libgdbm6t64 libacl1 libattr1 >/dev/null 2>&1 \
+ && rm /usr/bin/cp /usr/bin/install /usr/bin/mv \
+ # Belonged to the package openssl: how Python finds the system CA certificates.
+ && mkdir /usr/lib/ssl && ln -s /etc/ssl/certs /usr/lib/ssl/certs \
+ && ln -s /etc/ssl/certs/ca-certificates.crt /usr/lib/ssl/cert.pem
 WORKDIR /app
 COPY --from=build /app/.venv ./.venv
 COPY --from=build /models /models
 COPY alembic.ini ./
+# Nothing above took away too much. The rehearsal has its own CA and would not notice that the
+# system's certificates are missing.
+RUN ["/app/.venv/bin/python", "-B", "-c", "import ssl; \
+assert ssl.create_default_context().cert_store_stats()['x509_ca'] > 100, 'no system CAs'; \
+import alembic.command, fastembed, ragforge.api.app, ragforge.cli, uuid, uvicorn; \
+import ragforge.extraction.docx, ragforge.extraction.html, ragforge.extraction.pdf"]
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="ragforge" org.opencontainers.image.revision="$REVISION"
 # Production by default: a container started without configuration refuses to run instead

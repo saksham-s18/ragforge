@@ -102,6 +102,7 @@ services:
     <<: *tls-client
     environment:
       RAGFORGE_UPLOADS_ENABLED: ${REHEARSAL_UPLOADS:-true}
+      RAGFORGE_LLM_DAILY_BUDGET_USD: ${REHEARSAL_LLM_BUDGET:-100}
   publisher: *tls-client
   indexer: *tls-client
   ops:

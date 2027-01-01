@@ -72,6 +72,7 @@ from ragforge.services.distributed_ingestion import (
     EmbeddingSpaceProvisioning,
 )
 from ragforge.services.indexing import IndexingService
+from ragforge.services.llm_budget import LLMBudget
 from ragforge.services.llm_router import LLMRouter
 from ragforge.services.prompt import build_prompt_builder
 from ragforge.services.rag import RAGGenerationService
@@ -287,9 +288,6 @@ def get_primary_llm_provider(
         if provider is not None:
             return cast(BaseLLMProvider, provider)
 
-    # With a fallback, asking it is the better second attempt: repeating a call that hangs
-    # would use up the time of the whole query before the fallback had its turn.
-    retries = 0 if get_fallback_llm_provider(settings, request) is not None else 1
     llm_provider_name = app_settings.llm_provider.strip().lower()
     if llm_provider_name == "openai":
         provider = OpenAILLMProvider(
@@ -298,7 +296,7 @@ def get_primary_llm_provider(
             temperature=app_settings.llm_temperature,
             max_tokens=app_settings.llm_max_tokens,
             timeout=app_settings.llm_timeout,
-            max_retries=retries,
+            max_retries=0,  # the router repeats calls, where the budget sees it
         )
     elif llm_provider_name == "groq":
         provider = GroqLLMProvider(
@@ -307,7 +305,7 @@ def get_primary_llm_provider(
             temperature=app_settings.llm_temperature,
             max_tokens=app_settings.llm_max_tokens,
             timeout=app_settings.llm_timeout,
-            max_retries=retries,
+            max_retries=0,  # the router repeats calls, where the budget sees it
         )
     else:
         raise LLMConfigurationError(
@@ -573,11 +571,19 @@ def get_rag_service(
     fallback_provider = get_fallback_llm_provider(app_settings, request=request)
     reranker = get_reranker(app_settings, request=request)
 
+    budget = getattr(request.app.state, "llm_budget", None) if request is not None else None
+    if request is not None and budget is None:
+        # The application sets it at startup; an answer without the limit would be worse than none.
+        LLMBudget.from_settings(app_settings, None, None, None)
     llm_router = LLMRouter(
         primary_provider=primary_provider,
         fallback_provider=fallback_provider,
         metrics=get_metrics(request) if request is not None else None,
         prices=LLMPrices(app_settings.llm_prices),
+        budget=budget,
+        # Only without a fallback, which is the better second attempt: repeating a call that hangs
+        # would use up the time of the whole query before the fallback had its turn.
+        retries=1,
     )
     service = RAGGenerationService(
         retrieval_service=retrieval_service,
@@ -822,8 +828,11 @@ def start_usage_recorder(request: Request) -> UsageRecorder | None:
         or settings.database_url is None
         or get_uow_factory in request.app.dependency_overrides  # test wiring without an engine
     ):
+        LLMBudget.from_settings(settings, None, None, None)  # refuses to start with a limit
         return None
-    recorder = UsageRecorder.from_settings(settings, get_usage_store(request), get_metrics(request))
+    store, metrics = get_usage_store(request), get_metrics(request)
+    recorder = UsageRecorder.from_settings(settings, store, metrics)
+    request.app.state.llm_budget = LLMBudget.from_settings(settings, recorder, store, metrics)
     recorder.start(settings.usage_flush_seconds)
     return recorder
 

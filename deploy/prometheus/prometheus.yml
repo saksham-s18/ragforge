@@ -7,6 +7,9 @@ alerting:
   alertmanagers:
     - static_configs: [{ targets: ["alertmanager:9093"] }]
 scrape_configs:
+  # Whether alerts reach their channels (RagforgeAlertDeliveryFailed).
+  - job_name: ragforge-alertmanager
+    static_configs: [{ targets: ["alertmanager:9093"] }]
   - job_name: ragforge-api
     metrics_path: /metrics
     authorization:

@@ -325,6 +325,60 @@ async def test_reading_usage_needs_its_scope(env: _Env, scratch_url: str) -> Non
         await api.close()
 
 
+async def test_the_daily_budget_ends_answers_and_survives_a_restart(
+    env: _Env, scratch_url: str
+) -> None:
+    prices = {"groq/fake": LLMPrice(input=0.0, output=1000.0)}  # a tenth of a cent per token
+    options = {"llm_prices": prices, "llm_model": "fake", "llm_max_tokens": 100}
+    body = {"question": "Is data encrypted?"}
+
+    async def started(**limits: float) -> tuple[_Api, UsageRecorder]:
+        api = _Api(env, scratch_url, **options, **limits)
+        recorder = start_usage_recorder(Request({"type": "http", "app": api.app}))
+        assert recorder is not None
+        return api, recorder
+
+    first, recorder = await started(llm_daily_budget_usd=0.45)
+    try:
+        a, b = await first.tenant(), await first.tenant()
+        model = _with_model(first, "AES-256")
+        for tenant in (a, b):
+            await first.ingest(tenant, "a.md", content="Data is encrypted with AES-256.")
+            await _index(env, tenant)
+        for _ in range(20):
+            answer = await first.call(a, "POST", "/query", json=body)
+            if answer.status_code != 200:
+                break
+        assert answer.status_code == 503, answer.text
+        assert 0 < int(answer.headers["Retry-After"]) <= 86400
+        asked = len(model.prompts)
+        assert asked > 0
+        # For everybody, and without asking the model again.
+        assert (await first.call(b, "POST", "/query", json=body)).status_code == 503
+        assert len(model.prompts) == asked
+        spent = PostgresUsageStore(env.session_factory)
+        midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        await recorder.flush()
+        total = await spent.cost_since(midnight, None)
+        assert 0 < total <= 450_000_000
+        assert await spent.cost_since(midnight, a) == total
+        assert await spent.cost_since(midnight, b) == 0
+    finally:
+        await recorder.close()
+        await first.close()
+
+    # Another process, or the same after a restart; now with a limit per tenant.
+    second, recorder = await started(tenant_llm_daily_budget_usd=0.45)
+    try:
+        second.keys.update(first.keys)
+        _with_model(second, "AES-256")
+        assert (await second.call(a, "POST", "/query", json=body)).status_code == 429
+        assert (await second.call(b, "POST", "/query", json=body)).status_code == 200
+    finally:
+        await recorder.close()
+        await second.close()
+
+
 def _counters(count: int, seconds: float = 0.1) -> UsageCounters:
     counters = UsageCounters()
     for _ in range(count):

@@ -5,6 +5,7 @@
 - GET  /calls             calls per provider since then
 - POST /alerts/NAME       an alert channel: keeps what Alertmanager sends
 - GET  /alerts/NAME       what the channel received
+- POST /broken            an alert channel that no longer exists
 """
 
 import json
@@ -32,6 +33,8 @@ class Handler(BaseHTTPRequestHandler):
             modes[parts[1]] = parts[2]
             calls[parts[1]] = 0
             self._answer(200, {})
+        elif parts[0] == "broken":
+            self._send(404, "text/plain", b"no_service")  # as Slack for a deleted webhook
         elif parts[0] == "alerts":
             alerts[parts[1]].append(json.loads(raw))
             self._send(200, "text/plain", b"ok")  # as Slack does; anything else is sent again

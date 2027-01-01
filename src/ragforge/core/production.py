@@ -158,6 +158,26 @@ def _api_issues(settings: Settings) -> list[ConfigIssue]:
                 "warning",
             )
         )
+    if not settings.llm_daily_budget_usd:
+        issues.append(
+            ConfigIssue(
+                "RAGFORGE_LLM_DAILY_BUDGET_USD",
+                "is unset: nothing but the provider's own limit stops the cost of answers",
+                "warning",
+            )
+        )
+    if settings.llm_daily_budget_usd or settings.tenant_llm_daily_budget_usd:
+        if not settings.usage_tracking_enabled:
+            issues.append(
+                ConfigIssue("RAGFORGE_USAGE_TRACKING_ENABLED", "is needed by the LLM budget")
+            )
+        if missing := settings.llm_models_without_price():
+            issues.append(
+                ConfigIssue(
+                    "RAGFORGE_LLM_PRICES",
+                    f"has no price for {', '.join(missing)}, which the LLM budget needs",
+                )
+            )
     if settings.metrics_token is None:
         issues.append(
             ConfigIssue("RAGFORGE_METRICS_TOKEN", "is unset: /metrics is disabled", "warning")

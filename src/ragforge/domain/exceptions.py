@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from ragforge.domain.models import LLMUsage
 
 
@@ -139,6 +141,15 @@ class LLMInvalidRequestError(LLMError):
         super().__init__(message, provider=provider, is_fallback_eligible=False)
 
 
+class LLMBudgetExceededError(LLMError):
+    """The call could pass a daily spending limit; it was not made."""
+
+    def __init__(self, scope: Literal["deployment", "tenant"], retry_after: float) -> None:
+        super().__init__(f"The daily LLM budget of the {scope} is used up.")
+        self.scope = scope
+        self.retry_after = retry_after
+
+
 class LLMTransientError(LLMError):
     """Base exception for transient/recoverable errors eligible for fallback."""
 
@@ -248,9 +259,10 @@ class ApiKeyAuthenticationError(ApiCredentialError):
 class ApiKeyAuthorizationError(ApiCredentialError):
     """A valid API key lacks the scope or tenant required by the request."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, tenant_id: UUID | None = None) -> None:
         super().__init__(f"API key not authorized ({reason}).")
         self.reason = reason
+        self.tenant_id = tenant_id  # whose key it is: the refusals are limited per tenant
 
 
 class ApiCredentialNotFoundError(ApiCredentialError):

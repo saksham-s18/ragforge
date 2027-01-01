@@ -56,7 +56,9 @@ from ragforge.core.production import (
 from ragforge.domain.enums import ApiScope
 from ragforge.domain.exceptions import (
     ApiKeyAuthenticationError,
+    ApiKeyAuthorizationError,
     ConfigurationError,
+    LLMBudgetExceededError,
     PersistenceError,
     TenantBacklogExceededError,
     TenantQuotaExceededError,
@@ -96,6 +98,7 @@ class _Credentials(ApiCredentialService):
         self.tokens = tokens
         self.lookups = 0
         self.fail: Exception | None = None
+        self.denied: str | None = None  # a valid key without the scope
 
     async def authenticate(self, token: str, required_scope: ApiScope) -> AuthenticatedPrincipal:
         self.lookups += 1
@@ -103,6 +106,8 @@ class _Credentials(ApiCredentialService):
             raise self.fail
         if token not in self.tokens:
             raise ApiKeyAuthenticationError("unknown_key")
+        if token == self.denied:
+            raise ApiKeyAuthorizationError("scope", self.tokens[token])
         return AuthenticatedPrincipal(
             tenant_id=self.tokens[token], scopes=frozenset(ApiScope), source="managed"
         )
@@ -224,6 +229,18 @@ def test_auth_failures_are_throttled_without_locking_out_working_keys() -> None:
     assert api.query().status_code == 429
 
 
+def test_requests_without_the_scope_are_limited_and_spare_the_other_keys() -> None:
+    api = _Api(rate_limit_auth_failures_per_minute=5, rate_limit_query_per_minute=3)
+    api.credentials.denied = api.key_a
+    codes = [api.query().status_code for _ in range(8)]
+    assert codes == [403] * 5 + [429] * 3
+    assert int(api.query().headers["Retry-After"]) >= 1
+    # Neither another tenant nor the tenant's working key pays for it.
+    assert api.query(key=api.key_b).status_code == 200
+    api.credentials.denied = None
+    assert api.query().status_code == 200
+
+
 def test_credential_store_outage_does_not_count_as_guessing() -> None:
     api = _Api(rate_limit_auth_failures_per_minute=1)
     api.credentials.fail = PersistenceError("down")
@@ -259,6 +276,13 @@ def test_query_timeout_and_errors_are_generic() -> None:
 # --------------------------------------------------------------------------------------
 # Request bodies and fields
 # --------------------------------------------------------------------------------------
+
+
+def test_a_spent_budget_says_when_to_come_back() -> None:
+    api = _Api()
+    api.rag.error = LLMBudgetExceededError("tenant", retry_after=99.5)
+    answer = api.query()
+    assert (answer.status_code, answer.headers["Retry-After"]) == (429, "100")
 
 
 def test_oversized_bodies_are_refused_before_authentication_or_parsing() -> None:
@@ -627,6 +651,7 @@ SAFE: dict[str, Any] = {
     "embedding_provider": "fastembed",
     "groq_api_key": "g" * 32,
     "metrics_token": "m" * 32,
+    "llm_daily_budget_usd": 10,
 }
 
 
@@ -865,8 +890,16 @@ def test_application_never_fetches_caller_supplied_urls() -> None:
                 names = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
             found += [f"{path.name}: {n}" for n in names if n in forbidden]
     # Reviewed: starts this interpreter with a fixed module, never a command from a request;
-    # and connection limits for the Qdrant client, which send nothing themselves.
-    assert sorted(found) == ["qdrant.py: httpx", "runner.py: subprocess"]
+    # connection limits for the Qdrant client, which send nothing themselves; and an operator's
+    # command that opens TLS connections to the configured services.
+    assert sorted(found) == [
+        "qdrant.py: httpx",
+        "runner.py: subprocess",
+        "tls_check.py: httpx",
+        "tls_check.py: socket",
+    ]
+    users = [p.name for p in root.rglob("*.py") if "tls_check" in p.read_text(encoding="utf-8")]
+    assert users == ["cli_ops.py"]
     qdrant = (root / "adapters" / "vector_stores" / "qdrant.py").read_text(encoding="utf-8")
     assert [line for line in qdrant.splitlines() if "import" in line and "httpx" in line] == [
         "from httpx import Limits"

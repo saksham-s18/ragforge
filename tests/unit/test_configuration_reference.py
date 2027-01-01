@@ -46,6 +46,7 @@ def test_alerts_use_only_exported_metrics() -> None:
     metrics.set_extraction_plan(2, 1)
     metrics.set_llm_fallback_available(True)
     metrics.set_llm_primary_paused(False)
+    metrics.set_llm_budget_used(0.5)
     metrics.observe_operation("generation", 1.0, provider="p", model="m")
     resources = dict.fromkeys(
         ("container_memory_bytes", "container_memory_limit_bytes", "container_oom_kills_total"), 0.0

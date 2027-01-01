@@ -438,6 +438,7 @@ async def test_schema_gate_and_readiness(scratch_url: str) -> None:
             assert before.status_code == 503, before.text
             await asyncio.to_thread(command.upgrade, _alembic(scratch_url), "head")
             await gate()
+            await asyncio.sleep(1.1)  # answers are shared for a second
             after = await http.get("/health/ready")
             assert after.json()["checks"]["postgres"] == "ok", after.text
 

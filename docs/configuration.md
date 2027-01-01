@@ -80,6 +80,8 @@ are the development defaults.
 | `RAGFORGE_LLM_FALLBACK_PROVIDER` | `openai` | Fallback LLM provider for transient errors of the primary one; without its API key there is no fallback |
 | `RAGFORGE_LLM_FALLBACK_MODEL` | `gpt-6-luna` | Fallback LLM model identifier |
 | `RAGFORGE_LLM_PRICES` | `{"groq/openai/gpt-oss-120b": {"input": 0.33, "output": 0.71}, "groq/openai/gpt-oss-20b": {"input": 0.17, "output": 0.36}, "openai/gpt-6-luna": {"input": 0.1, "output": 0.5}}` | US dollars per million tokens as JSON, {"provider/model": {"input": 0.1, "output": 0.5}}, for cost estimates. The defaults are the providers' list prices of 2026-12-25; calls to a model without a price are counted separately |
+| `RAGFORGE_LLM_DAILY_BUDGET_USD` | `0.0` | Most that generated answers may cost per day (UTC), all tenants together, by RAGFORGE_LLM_PRICES; then questions get 503 until midnight. 0: no limit. Needs usage tracking. With several API processes it can be passed by what they spend in 30 seconds |
+| `RAGFORGE_TENANT_LLM_DAILY_BUDGET_USD` | `0.0` | The same limit for each tenant (429 until midnight UTC). 0: no limit |
 | `RAGFORGE_USAGE_TRACKING_ENABLED` | `True` | Count requests, tokens and estimated cost per tenant and API key in PostgreSQL (hourly sums, no questions or contents). Without a database only the metrics exist |
 | `RAGFORGE_USAGE_FLUSH_SECONDS` | `15.0` | How often a process adds its counts to PostgreSQL; a crash loses this much |
 | `RAGFORGE_USAGE_HOURLY_RETENTION_DAYS` | `30` | Days with hourly statistics; older ones are daily |
@@ -126,6 +128,7 @@ are the development defaults.
 | `RAGFORGE_EXTRACTION_MAX_PER_TENANT` | `4` | Files of one tenant that are extracted or wait, per API process; further uploads of that tenant get 429 |
 | `RAGFORGE_EXTRACTION_QUEUE_TIMEOUT_SECONDS` | `30.0` | Longest wait of a file for its extraction to begin; then the upload gets 503 |
 | `RAGFORGE_EXTRACTION_MAX_WAITING` | `8` | Files that may wait for extraction; further uploads get 503 |
+| `RAGFORGE_EXTRACTION_SANDBOX` | `auto` | Each extraction process is cut off from files, network and other processes by the Linux kernel (Landlock and seccomp). Where the kernel cannot: auto extracts without that protection and logs a warning, required refuses files with 503 |
 | `RAGFORGE_OCR_ENABLED` | `False` | Recognize text on scanned PDF pages (needs the 'ocr' extra; takes seconds per page) |
 | `RAGFORGE_OCR_MAX_PAGES` | `20` | Most pages recognized per document; others stay without text |
 | `RAGFORGE_STRUCTURE_CHUNK_CHARS` | `1200` | Largest chunk of an extracted file, in characters without the title and headings put in front. Changing it indexes files again when they are next ingested |

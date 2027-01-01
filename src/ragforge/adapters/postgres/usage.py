@@ -200,6 +200,21 @@ class PostgresUsageStore(BaseUsageStore):
             )
         return result
 
+    async def cost_since(self, start: datetime, tenant_id: UUID | None) -> int:
+        statement = text(
+            "SELECT coalesce(sum(cost_nano_usd), 0) FROM usage_rollups "
+            "WHERE granularity = 'hour' AND bucket_start >= :start"
+            + ("" if tenant_id is None else " AND tenant_id = :tenant")
+        )
+        parameters: dict[str, Any] = {"start": start}
+        if tenant_id is not None:
+            parameters["tenant"] = tenant_id
+        try:
+            async with self._session_factory() as session:
+                return int((await session.execute(statement, parameters)).scalar_one())
+        except Exception as exc:
+            raise translate_postgres_error(exc, operation="usage.cost_since") from exc
+
     async def top_tenants(
         self, start: datetime, end: datetime, *, limit: int
     ) -> list[dict[str, Any]]:

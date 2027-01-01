@@ -117,8 +117,10 @@ apply_roles() { # database
 backup() { compose run --rm -T backup "$@"; }
 restore() { compose run --rm -T restore "$@"; }
 restore_into() { # database, file
-  compose run --rm -T -e RAGFORGE_BACKUP_DATABASE="$1" restore restore "$2"
+  compose run --rm -T -e RAGFORGE_BACKUP_DATABASE="$1" \
+    -e RAGFORGE_BACKUP_SHA256="$(backup_sum "$2")" restore restore "$2"
 }
+backup_sum() { backup_shell "sha256sum $1" | cut -d' ' -f1; }
 latest_backup() { restore list | tail -n1 | cut -d' ' -f1; }
 backup_shell() { compose run --rm -T --entrypoint sh backup -c "cd /backups && $1"; }
 migrate() { compose run --rm -T migrate "$@"; }
@@ -287,6 +289,30 @@ kills = events["oom_kill"]
 print(f"peak {peak} of {limit} MB, ended for memory: {kills}")
 assert kills == "0"'
 }
+sandboxed() { # what a file could do that takes over the process that reads it: nothing
+  compose exec -T api python -c '
+import os, pathlib, resource, socket, subprocess, sys
+from ragforge.extraction import sandbox
+secrets = sorted(pathlib.Path("/run/secrets").iterdir())
+assert secrets and all(s.read_bytes() for s in secrets), "the service itself can read them"
+sandbox.restrict(sys.path)
+attempts = {f"read {s.name}": s.read_bytes for s in secrets}
+attempts["read the environment"] = pathlib.Path("/proc/1/environ").read_bytes
+attempts["connect"] = lambda: socket.create_connection(("postgres", 5432), 3)
+attempts["open a socket"] = socket.socket
+attempts["write"] = lambda: open("/tmp/x", "w")
+attempts["start a program"] = lambda: subprocess.run(["/bin/sh", "-c", "exit"])
+attempts["end the service"] = lambda: os.kill(1, 0)
+attempts["limits of the service"] = lambda: resource.prlimit(1, resource.RLIMIT_CPU)
+attempts["start a process"] = os.fork
+for name, attempt in attempts.items():
+    try:
+        attempt()
+    except (PermissionError, socket.gaierror):
+        continue
+    raise SystemExit("possible: " + name)
+print(len(attempts), "attempts refused, among them", len(secrets), "secrets")'
+}
 temporary_files() { # none may be left
   local found
   found=$(compose exec -T api ls -A /tmp) || return 1
@@ -314,6 +340,7 @@ drill_uploads() {
   local before pid i
   before=$(api_state)
   check "extractions fit into the container" memory_plan
+  check "the process that reads files cannot reach anything" sandboxed
   check "PDF, DOCX and HTML are indexed and cited" uploads key_a formats files
   check "bad files are refused" uploads key_a refused
   check "key without the scope ingest" create_key tenant-a key_query query
@@ -380,7 +407,7 @@ drill_postgres_loss() {
   destroy postgres pgdata
   check "PostgreSQL lost with all its data; empty instance started" compose up -d --wait postgres
   check "roles recreated" apply_roles
-  check "backup restored" restore restore "$file"
+  check "backup restored" restore_into ragforge "$file"
   check "grants reapplied" apply_roles
   check "schema is current" migrate
   check "document count matches the backup" test "$(sql "SELECT count(*) FROM documents")" = "$before"
@@ -483,6 +510,11 @@ row_counts() { # of every table of a database, except the statistics that keep c
              WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
                AND relname NOT IN ('usage_rollups', 'alembic_version')) tables"
 }
+copy_offsite() { # through a pipe, as rclone, ssh or a storage client would read it
+  backup_shell "cat $1" >"$WORK/offsite/$1"
+  chmod 644 "$WORK/offsite/$1"
+  test -s "$WORK/offsite/$1"
+}
 recovery_database() { # an empty one, next to the real one
   psql_admin -d postgres -c "DROP DATABASE IF EXISTS recovery WITH (FORCE)" \
     -c "CREATE DATABASE recovery" 2>/dev/null
@@ -493,12 +525,27 @@ recovery_migrate() { # arguments: another command than the migration to the newe
   url=$(secret migrator_database_url)
   compose run --rm -T -e RAGFORGE_DATABASE_URL="${url%/ragforge}/recovery" migrate "$@"
 }
+offsite() { # command...: with only the copy of the backup, as on another machine
+  RAGFORGE_BACKUP_DIR=./$WORK/offsite compose run --rm -T "$@"
+}
 drill_backup() { # and what it is for: a migration that fails or destroys data
-  local file before version
+  local file before version sum key
   version="SELECT version_num FROM alembic_version"
   check "backup" backup create
   file=$(latest_backup)
+  sum=$(backup_sum "$file")
   check "it can be read with the private key" restore verify "$file"
+  check "and has the expected checksum" \
+    compose run --rm -T -e RAGFORGE_BACKUP_SHA256="$sum" restore verify "$file"
+  # Whoever can write to the storage can encrypt for the public key as well.
+  key=$(secret backup_public_key)
+  backup_shell "echo 'SELECT 1' | age -r $key >ragforge-20200102T000000Z.dump.age"
+  check "a forged backup is refused" refused "is not the backup with this checksum" \
+    compose run --rm -T -e RAGFORGE_BACKUP_SHA256="$sum" restore \
+    restore ragforge-20200102T000000Z.dump.age
+  check "nor is one restored without a checksum" refused "needs RAGFORGE_BACKUP_SHA256" \
+    restore restore ragforge-20200102T000000Z.dump.age
+  backup_shell "rm ragforge-20200102T000000Z.dump.age"
   check "its time is in the metrics" drill key_a backup-age 300
   check "it is encrypted, and only its owner may read the file" backup_shell \
     "head -c 21 $file | grep age-encryption.org && [ \$(stat -c %a $file) = 600 ]"
@@ -509,7 +556,7 @@ drill_backup() { # and what it is for: a migration that fails or destroys data
   check "a truncated backup is noticed" refused "cannot be read" \
     restore verify ragforge-20200101T000000Z.dump.age
   check "a database with tables is never overwritten" refused "only into an empty one" \
-    restore restore "$file"
+    restore_into ragforge "$file"
   check "a failing backup is reported" refused "could not translate|failed" \
     compose run --rm -T -e RAGFORGE_BACKUP_DATABASE=missing backup create
   check "and leaves no file" test "$(backup_shell 'ls -A | grep -c partial || true')" = 0
@@ -520,6 +567,16 @@ drill_backup() { # and what it is for: a migration that fails or destroys data
   before=$(row_counts ragforge)
   check "empty database for a restore test" recovery_database
   check "restored beside the running service" restore_into recovery "$file"
+  check "every table has all its rows" test "$(row_counts recovery)" = "$before"
+  check "grants reapplied" apply_roles recovery
+
+  # Off-site: another directory with nothing but the copy, and the key from elsewhere.
+  mkdir -m 755 "$WORK/offsite"
+  sum=$(backup_sum "$file")
+  check "encrypted copy leaves the host" copy_offsite "$file"
+  check "empty database on the other side" recovery_database
+  check "restored from the copy alone" offsite -e RAGFORGE_BACKUP_DATABASE=recovery \
+    -e RAGFORGE_BACKUP_SHA256="$sum" restore restore "$file"
   check "every table has all its rows" test "$(row_counts recovery)" = "$before"
   check "grants reapplied" apply_roles recovery
   check "schema of the previous release" recovery_migrate alembic downgrade 20261223_0008
@@ -575,6 +632,47 @@ drill_llm() { # simulated providers: no request leaves this machine
   check "everything is normal" drill key_a answers groq 4 10
 }
 
+llm_check() { compose run --rm -T ops ragforge ops llm "$@"; }
+drill_budget() {
+  local spent
+  check "PostgreSQL, Qdrant and Kafka have valid certificates" three_valid_certificates
+  check "the LLM check shows its cost first" llm_check
+  drill key_a llm openai ok
+  drill key_a llm groq ok
+  check "nobody was asked" drill key_a calls groq 0 0
+  check "primary and failover work" llm_check --execute --max-cost-usd 0.05
+  check "the primary was asked once" drill key_a calls groq 1 1
+  check "the fallback too" drill key_a calls openai 1 1
+  sleep 16 # until the API has written its statistics
+  spent=$(sql "SELECT coalesce(sum(cost_nano_usd), 0) / 1e9 FROM usage_rollups
+               WHERE bucket_start >= date_trunc('day', now(), 'UTC')")
+  REHEARSAL_LLM_BUDGET=$(awk -v spent="$spent" 'BEGIN {printf "%.6f", spent + 0.006}')
+  export REHEARSAL_LLM_BUDGET
+  check "API with a budget of \$$REHEARSAL_LLM_BUDGET, spent \$$spent" apps_up
+  drill key_a llm groq ok
+  check "answers end with the budget" drill key_a exhausted 20
+  check "for every tenant" drill key_b unanswered 503
+  check "the fallback does not step in" drill key_a calls openai 1 1
+  check "a restart does not refill it" apps_up --force-recreate --no-deps
+  drill key_a llm groq ok
+  check "still no answers" drill key_a unanswered 503
+  check "and nobody was asked" drill key_a calls groq 0 0
+  unset REHEARSAL_LLM_BUDGET
+  check "a higher budget" apps_up
+  check "answers again" drill key_a answers groq 4 10
+}
+three_valid_certificates() { # the stubs of the LLM providers have none, and are reported
+  local out
+  out=$(compose run --rm -T ops ragforge ops tls || true)
+  echo "$out"
+  [ "$(grep -cE '^ok +(postgres|qdrant|kafka) ' <<<"$out")" = 3 ] &&
+    [ "$(grep -cE '^error +llm .*without a verified' <<<"$out")" = 2 ]
+}
+
+test_alerts() { # the script of production
+  COMPOSE_PATH_SEPARATOR=: COMPOSE_FILE=$FILES COMPOSE_PROJECT_NAME=ragforge-rehearsal \
+    COMPOSE_PROGRESS=quiet RAGFORGE_ALERT_TEST_SECONDS=40 bash ./test_alerts.sh
+}
 drill_alerts() {
   backup_shell "rm -f /status/last" # as if no backup had ever been made
   check "Prometheus and Alertmanager accept their files" \
@@ -595,6 +693,18 @@ drill_alerts() {
     "First: docker compose ps api" "operations.md#api-down" 60
   check "API started" apps_up
   check "and told that it is over" drill key_a alert page "RESOLVED: RagforgeApiDown" 60
+  check "test messages reach both channels" test_alerts
+  check "the page" drill key_a alert page "TEST of the page channel" 5
+  check "the ticket" drill key_a alert ticket "TEST of the ticket channel" 5
+  put_secret alert_page_url "http://llm:8080/broken" # as if the webhook had been deleted
+  check "Alertmanager with a broken page channel" \
+    compose up -d --wait --force-recreate --no-deps alertmanager
+  check "the test notices it" refused "a channel refused" test_alerts
+  check "and the other channel says so" \
+    drill key_a alert ticket "RagforgeAlertDeliveryFailed" 60
+  put_secret alert_page_url "http://llm:8080/alerts/page"
+  check "channel repaired" compose up -d --wait --force-recreate --no-deps alertmanager
+  check "both channels work again" test_alerts
   check "tickets never went to the page channel" refused "received: " \
     drill key_a alert page RagforgeBackupMissing 1
   check "no message was sent twice" drill key_a alerts-once ticket page
@@ -657,6 +767,11 @@ drill_release() {
     check "the previous release is deployed" deploy_script "$previous"
     check "it runs" test "$(running_image)" = "$previous"
   fi
+  if command -v flock >/dev/null; then
+    check "a second deployment at the same time is refused" refused "Another deployment" \
+      flock "$WORK/deployed-image.lock" bash -c "$(declare -f deploy_script secret); \
+        WORK=$WORK FILES=$FILES deploy_script $RAGFORGE_IMAGE"
+  fi
   backups=$(restore list | wc -l)
   check "a release without a migration" deploy_script "$RAGFORGE_IMAGE"
   check "needs no backup" test "$(restore list | wc -l)" = "$backups"
@@ -679,7 +794,7 @@ drill_release() {
   docker image rm "$broken" >/dev/null
 }
 
-DRILLS="privileges uploads llm alerts replicas qdrant_loss kafka_loss credentials interrupted_migration backup shutdown rollback release postgres_loss"
+DRILLS="privileges uploads llm budget alerts replicas qdrant_loss kafka_loss credentials interrupted_migration backup shutdown rollback release postgres_loss"
 
 down() {
   [ -f "$WORK/secrets/qdrant_api_key" ] || create_secrets
