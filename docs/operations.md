@@ -191,10 +191,12 @@ machine: `ssh -L 9090:127.0.0.1:9090 -L 9093:127.0.0.1:9093 HOST`.
 Test both channels after every change of a URL, at least quarterly. Announce it: people get messages.
 
 ```bash
-bash test_alerts.sh     # with COMPOSE_FILE as for deploy.sh; ends with an error if a channel refuses
+bash test_alerts.sh     # with COMPOSE_FILE as for deploy.sh; an error unless both channels accept
 ```
 
-"Accepted" means the chat service took the message. Whether it wakes somebody, only that person knows:
+"Accepted" means the chat service took the message (HTTP 200). A service that is overloaded or does not
+answer fails the test after two minutes, although Alertmanager still tries: `RAGFORGE_ALERT_TEST_SECONDS`
+waits longer. An Alertmanager from before this version must be recreated first. Whether it wakes somebody, only that person knows:
 ask. The heartbeat is tested by `docker compose stop alertmanager`: the outside service must report it.
 
 `RagforgeAlertDeliveryFailed` goes to both channels, because one of them is broken:
@@ -294,7 +296,11 @@ copies or snapshots.
 
 **Keep the checksum** that `create` prints (`sha256 ...`) somewhere else than the backups, for example by
 sending the output of the cron job to your log service. Encryption does not show who made a file: with
-the public key anybody can make one, and a restore executes what is in it.
+the public key anybody can make one, and a restore executes what is in it. So `restore` refuses to work
+without the checksum, and checks and restores a copy of its own, for which the disk of Docker needs space.
+
+**If the checksum is lost**, `-e RAGFORGE_BACKUP_UNVERIFIED=yes` restores without it. Do that only if nobody
+else could write to the storage since the backup was made, and write down who decided it.
 
 ### Restore test
 

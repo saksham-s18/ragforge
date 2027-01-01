@@ -107,7 +107,7 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
         self._closed = True
         processes = list(self._processes)
         for process in processes:
-            process.kill()
+            _kill(process)
         for process in processes:
             await asyncio.to_thread(process.wait)
 
@@ -211,7 +211,7 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
             raise ExtractionTimeoutError(self._too_slow()) from exc
         finally:
             if not exchange.done():
-                process.kill()
+                _kill(process)
                 await asyncio.wait([exchange])
             self._processes.discard(process)
         if process.returncode == 0 and 0 < len(output) <= most:
@@ -227,6 +227,7 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
                 stderr=subprocess.PIPE,
                 env={k: os.environ[k] for k in _ENVIRONMENT if k in os.environ}
                 | {"PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join(_import_paths())},
+                process_group=None if sys.platform == "win32" else 0,  # its own, see _kill
             )
         except OSError as exc:  # no memory or no process ids left
             logger.error("Extraction process could not be started: %s", type(exc).__name__)
@@ -257,6 +258,18 @@ class SubprocessDocumentExtractor(BaseDocumentExtractor):
             if code == -signal.SIGKILL and oom_kills() > killed_before:
                 return DocumentTooLargeError("The document needs too much memory.", kind="memory")
         return DocumentExtractionError(_Reply().message, kind="crashed")
+
+
+def _kill(process: subprocess.Popen[bytes]) -> None:
+    """End the process and all that it started: one of them could keep the pipes open.
+
+    On Windows, which has no sandbox either, only the process itself.
+    """
+    if sys.platform == "win32":
+        process.kill()
+    elif process.returncode is None:  # afterwards the id may belong to somebody else
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
 
 
 def _exchange(
@@ -290,11 +303,17 @@ def _exchange(
         thread.start()
     output = process.stdout.read(most + 1)
     if len(output) > most:
-        process.kill()
+        _kill(process)
     for thread in threads:
         thread.join()
     process.stdout.close()
     process.stderr.close()
+    if sys.platform == "linux":
+        # Wait without releasing its id, so that the group is certainly still the same one, and
+        # end what it may have left behind.
+        with contextlib.suppress(ChildProcessError):
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            _kill(process)
     process.wait()
     return output, errors.decode("utf-8", "replace")
 

@@ -6,8 +6,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import groq
+import httpx
 import pytest
 
+from ragforge.adapters.llm.groq import GroqLLMProvider
 from ragforge.adapters.postgres.exceptions import PostgresConnectionError
 from ragforge.api.errors import map_domain_exception, retry_headers
 from ragforge.core.config import Settings
@@ -17,7 +20,10 @@ from ragforge.core.pricing import LLMPrice, LLMPrices
 from ragforge.core.production import production_config_issues
 from ragforge.domain.exceptions import (
     ConfigurationError,
+    LLMAuthenticationError,
     LLMBudgetExceededError,
+    LLMConnectionError,
+    LLMError,
     LLMProviderUnavailableError,
     LLMRateLimitError,
     LLMTimeoutError,
@@ -25,6 +31,7 @@ from ragforge.domain.exceptions import (
 from ragforge.domain.models import GenerationRequest, GenerationResponse, LLMUsage
 from ragforge.domain.usage import UsageCounters, UsageKey
 from ragforge.ports.llm import BaseLLMProvider
+from ragforge.services import llm_router
 from ragforge.services.llm_budget import LLMBudget
 from ragforge.services.llm_router import LLMRouter
 from ragforge.services.usage import UsageRecorder
@@ -197,7 +204,9 @@ async def test_writing_the_statistics_never_loses_or_doubles_spending() -> None:
     ("error", "spent"),
     [
         (LLMRateLimitError("no"), 0),  # refused: not billed
+        (LLMProviderUnavailableError("down"), 0),
         (LLMTimeoutError("slow"), 1),  # perhaps billed
+        (LLMConnectionError("broken"), 1),
     ],
 )
 async def test_a_call_that_broke_off_counts_with_the_most_it_can_have_cost(
@@ -243,13 +252,123 @@ async def test_a_paused_primary_does_not_hide_the_budget() -> None:
         await world.ask(uuid4())
 
 
-async def test_an_only_provider_reserves_for_the_repetition_of_the_client_library() -> None:
-    world = World(daily_usd=1)
-    alone = Model("alone")
-    world.router = LLMRouter(alone, metrics=world.metrics, prices=PRICES, budget=world.budget)
-    with pytest.raises(LLMBudgetExceededError):
+def _alone(world: World, provider: BaseLLMProvider, prices: LLMPrices = PRICES) -> None:
+    """One provider without a fallback, as get_rag_service sets it up."""
+    world.router = LLMRouter(
+        provider, metrics=world.metrics, prices=prices, budget=world.budget, retries=1
+    )
+
+
+class Http:
+    """The real client of a provider, and what its server does with each request."""
+
+    def __init__(self, world: World, *events: Exception | int) -> None:
+        self.events, self.requests = list(events), 0
+        client = groq.AsyncGroq(
+            api_key="k",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(self._answer)),
+            max_retries=0,
+        )
+        prices = LLMPrices({"groq/m": LLMPrice(input=0, output=10_000)})
+        _alone(world, GroqLLMProvider(client=client, model="m", max_tokens=100), prices)
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        self.requests += 1
+        event = self.events.pop(0)
+        if isinstance(event, Exception):
+            raise event
+        message = {"role": "assistant", "content": "a"}
+        choice = {"index": 0, "finish_reason": "stop", "message": message}
+        usage = {"prompt_tokens": 1, "completion_tokens": 10, "total_tokens": 11}
+        body = {"id": "x", "object": "chat.completion", "created": 0, "model": "m"}
+        if event == 200:
+            return httpx.Response(200, json={**body, "choices": [choice], "usage": usage})
+        return httpx.Response(event, json={"error": {"message": "no"}})
+
+
+@pytest.fixture
+def no_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_router, "_retry_delay", lambda exc: 0.0)
+
+
+_BROKEN = httpx.ReadError("reset while the answer was on its way")
+# An attempt that may have been billed counts as a dollar, an answer costs 10 cents.
+_CASES = [
+    ((_BROKEN, 200), 1.1),
+    ((_BROKEN, _BROKEN), 2.0),
+    ((httpx.ReadTimeout("slow"), 200), 1.1),
+    ((httpx.RemoteProtocolError("incomplete"), 503), 1.0),
+    ((504, 200), 1.1),
+    ((502, 408), 2.0),  # a gateway gave up waiting
+    ((503, 200), 0.1),  # refused
+    ((429, 429), 0.0),
+    ((httpx.ConnectError("no route"), 200), 0.1),  # never sent
+    ((httpx.ConnectTimeout("no route"), httpx.ConnectError("no")), 0.0),
+]
+
+
+@pytest.mark.parametrize(("events", "dollars"), _CASES)
+async def test_every_attempt_that_may_be_billed_counts(
+    no_delay: None, events: tuple[Exception | int, ...], dollars: float
+) -> None:
+    world = World(daily_usd=10)
+    http = Http(world, *events)
+    if events[-1] == 200:
         await world.ask(uuid4())
-    assert alone.calls == 0
+    else:
+        with pytest.raises(LLMError):
+            await world.ask(uuid4())
+    assert http.requests == len(events) == 2
+    assert world.budget._total is not None
+    assert world.budget._total.spent == round(dollars * DOLLAR)
+    assert world.budget._total.reserved == 0
+    # Other processes and the next start see the same amount.
+    await world.recorder.flush()
+    assert await world.store.cost_since(world.now.replace(hour=0), None) == dollars * DOLLAR
+
+
+async def test_broken_connections_end_at_the_limit(no_delay: None) -> None:
+    world = World(tenant_daily_usd=3)
+    http = Http(world, *[_BROKEN] * 20, 200)
+    unlucky, other = uuid4(), uuid4()
+    outcomes = []
+    for _ in range(5):
+        with pytest.raises(LLMError) as caught:
+            await world.ask(unlucky)
+        outcomes.append(type(caught.value).__name__)
+    assert http.requests == 3  # the second question had no budget left for its repetition
+    assert outcomes == ["LLMConnectionError"] + ["LLMBudgetExceededError"] * 4
+    http.events = [200]
+    await world.ask(other)  # not at the expense of another tenant
+
+
+async def test_only_passing_failures_without_a_fallback_are_repeated(no_delay: None) -> None:
+    world = World(daily_usd=10)
+    alone = Model("alone", error=LLMAuthenticationError("no"))
+    _alone(world, alone)
+    with pytest.raises(LLMAuthenticationError):
+        await world.ask(uuid4())
+    assert alone.calls == 1
+
+    one, two = Model("one", error=LLMTimeoutError("slow")), Model("two")
+    router = LLMRouter(one, two, retries=1)
+    assert (await router.generate(GenerationRequest(prompt="q"))).provider == "two"
+    assert (one.calls, two.calls) == (1, 1)
+
+
+def test_the_provider_says_when_to_ask_again() -> None:
+    def delay(header: str | None) -> float:
+        response = httpx.Response(429, headers={"retry-after": header} if header else {})
+        error = LLMRateLimitError("no")
+        error.__cause__ = httpx.HTTPStatusError(
+            "", request=httpx.Request("GET", "http://x"), response=response
+        )
+        return llm_router._retry_delay(error)
+
+    assert delay("7") == 7
+    for header in (None, "0", "-5", "3600", "nan", "Wed, 21 Oct 2026 07:28:00 GMT"):
+        assert 0.3 < delay(header) < 0.6
+    assert 0.3 < llm_router._retry_delay(LLMTimeoutError("slow")) < 0.6
 
 
 async def test_unknown_spending_allows_nothing_but_a_short_outage_does_not_stop_answers() -> None:

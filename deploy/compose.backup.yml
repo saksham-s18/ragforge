@@ -51,6 +51,8 @@ services:
     volumes:
       - <<: *files
         read_only: true
+      # For the copy that is checked and restored. 'run --rm' removes it with the container.
+      - /private
 
   api:
     environment:

@@ -10,7 +10,7 @@ development side with the source code at hand; it does not replace a test by an 
 |---|---|---|
 | Anonymous client | nothing | key check before any work; 8 places for bodies above 64 KiB; failed logins limited per address; `/health/ready` checks the dependencies at most once a second |
 | Client with a key | the data of its tenant, within the key's scopes | the tenant comes only from the key. Every search in Qdrant is filtered by tenant, and PostgreSQL authorizes every hit again before its text is used |
-| Uploaded file | nothing | parsed by a process that can read neither secrets nor other processes, has no network and cannot write files or start programs ([below](#files)) |
+| Uploaded file | nothing | parsed by a process that can read neither secrets nor other processes, has no network and cannot write files or start processes ([below](#files)) |
 | Text in documents | nothing | fenced in the prompt; a model can still be misled ([what holds regardless](documents.md#text-in-documents-is-data)) |
 | LLM provider | questions and the excerpts for them | receives no keys, names or ids of tenants. Its answers are text and are never executed |
 | Backup storage | encrypted files | cannot read them. Can replace them: compare the [checksum](operations.md#backup) |
@@ -26,7 +26,7 @@ images. No way to read or change data of another tenant was found.
 | Finding | Severity | Now |
 |---|---|---|
 | The process that parses uploaded files could read `/run/secrets` and the environment of the service, and reach the network. A flaw in a PDF or image library would have exposed every credential. The documentation claimed the opposite | high | fixed: kernel sandbox, required in production |
-| Backups were encrypted but not authenticated: whoever can write to the storage could plant one, and a restore runs its SQL with the rights of the schema owner | medium | fixed: `create` prints a checksum, `verify` and `restore` check it |
+| Backups were encrypted but not authenticated: whoever can write to the storage could plant one, and a restore runs its SQL with the rights of the schema owner | medium | fixed: `create` prints a checksum, and `restore` refuses a file without it, unless told otherwise explicitly |
 | No limit on what answers may cost | medium | fixed: daily budgets for the deployment and per tenant |
 | Requests with a valid key but without the scope were never limited, each with a database lookup | low | fixed: a limit of their own |
 | `/health/ready` needs no key and used a database connection each time | low | fixed: one check per second at most |
@@ -49,7 +49,8 @@ Accepted, with the reason:
 
 Before it reads the first byte of a file, the parser process gives up its rights with Landlock and
 seccomp, for good: it can read only the Python installation, and cannot open sockets, write, start
-programs or signal other processes. The same probe that read a secret in the image of M2.7 is refused
+programs or processes, signal other processes, or change limits, priorities or scheduling, whether its own
+or those of the service. When its time is up, its whole process group is ended. The same probe that read a secret in the image of M2.7 is refused
 everything now; the rehearsal repeats it in the running container.
 
 Needs Linux 5.13 or newer, and a container runtime that allows Landlock (Docker does by default).

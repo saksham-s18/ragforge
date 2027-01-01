@@ -117,8 +117,10 @@ apply_roles() { # database
 backup() { compose run --rm -T backup "$@"; }
 restore() { compose run --rm -T restore "$@"; }
 restore_into() { # database, file
-  compose run --rm -T -e RAGFORGE_BACKUP_DATABASE="$1" restore restore "$2"
+  compose run --rm -T -e RAGFORGE_BACKUP_DATABASE="$1" \
+    -e RAGFORGE_BACKUP_SHA256="$(backup_sum "$2")" restore restore "$2"
 }
+backup_sum() { backup_shell "sha256sum $1" | cut -d' ' -f1; }
 latest_backup() { restore list | tail -n1 | cut -d' ' -f1; }
 backup_shell() { compose run --rm -T --entrypoint sh backup -c "cd /backups && $1"; }
 migrate() { compose run --rm -T migrate "$@"; }
@@ -289,7 +291,7 @@ assert kills == "0"'
 }
 sandboxed() { # what a file could do that takes over the process that reads it: nothing
   compose exec -T api python -c '
-import os, pathlib, socket, subprocess, sys
+import os, pathlib, resource, socket, subprocess, sys
 from ragforge.extraction import sandbox
 secrets = sorted(pathlib.Path("/run/secrets").iterdir())
 assert secrets and all(s.read_bytes() for s in secrets), "the service itself can read them"
@@ -301,6 +303,8 @@ attempts["open a socket"] = socket.socket
 attempts["write"] = lambda: open("/tmp/x", "w")
 attempts["start a program"] = lambda: subprocess.run(["/bin/sh", "-c", "exit"])
 attempts["end the service"] = lambda: os.kill(1, 0)
+attempts["limits of the service"] = lambda: resource.prlimit(1, resource.RLIMIT_CPU)
+attempts["start a process"] = os.fork
 for name, attempt in attempts.items():
     try:
         attempt()
@@ -403,7 +407,7 @@ drill_postgres_loss() {
   destroy postgres pgdata
   check "PostgreSQL lost with all its data; empty instance started" compose up -d --wait postgres
   check "roles recreated" apply_roles
-  check "backup restored" restore restore "$file"
+  check "backup restored" restore_into ragforge "$file"
   check "grants reapplied" apply_roles
   check "schema is current" migrate
   check "document count matches the backup" test "$(sql "SELECT count(*) FROM documents")" = "$before"
@@ -529,7 +533,7 @@ drill_backup() { # and what it is for: a migration that fails or destroys data
   version="SELECT version_num FROM alembic_version"
   check "backup" backup create
   file=$(latest_backup)
-  sum=$(backup_shell "sha256sum $file" | cut -d' ' -f1)
+  sum=$(backup_sum "$file")
   check "it can be read with the private key" restore verify "$file"
   check "and has the expected checksum" \
     compose run --rm -T -e RAGFORGE_BACKUP_SHA256="$sum" restore verify "$file"
@@ -539,6 +543,8 @@ drill_backup() { # and what it is for: a migration that fails or destroys data
   check "a forged backup is refused" refused "is not the backup with this checksum" \
     compose run --rm -T -e RAGFORGE_BACKUP_SHA256="$sum" restore \
     restore ragforge-20200102T000000Z.dump.age
+  check "nor is one restored without a checksum" refused "needs RAGFORGE_BACKUP_SHA256" \
+    restore restore ragforge-20200102T000000Z.dump.age
   backup_shell "rm ragforge-20200102T000000Z.dump.age"
   check "its time is in the metrics" drill key_a backup-age 300
   check "it is encrypted, and only its owner may read the file" backup_shell \
@@ -550,7 +556,7 @@ drill_backup() { # and what it is for: a migration that fails or destroys data
   check "a truncated backup is noticed" refused "cannot be read" \
     restore verify ragforge-20200101T000000Z.dump.age
   check "a database with tables is never overwritten" refused "only into an empty one" \
-    restore restore "$file"
+    restore_into ragforge "$file"
   check "a failing backup is reported" refused "could not translate|failed" \
     compose run --rm -T -e RAGFORGE_BACKUP_DATABASE=missing backup create
   check "and leaves no file" test "$(backup_shell 'ls -A | grep -c partial || true')" = 0
@@ -566,7 +572,7 @@ drill_backup() { # and what it is for: a migration that fails or destroys data
 
   # Off-site: another directory with nothing but the copy, and the key from elsewhere.
   mkdir -m 755 "$WORK/offsite"
-  sum=$(backup_shell "sha256sum $file" | cut -d' ' -f1)
+  sum=$(backup_sum "$file")
   check "encrypted copy leaves the host" copy_offsite "$file"
   check "empty database on the other side" recovery_database
   check "restored from the copy alone" offsite -e RAGFORGE_BACKUP_DATABASE=recovery \

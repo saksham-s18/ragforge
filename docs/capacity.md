@@ -175,7 +175,9 @@ An answer costs about $0.0011: 2,500 input and 400 output tokens on `openai/gpt-
 | 50 | 45,000 | $1,550 |
 
 Before each call RAGForge sets aside the most it can cost (all of `RAGFORGE_LLM_MAX_TOKENS`, about
-$0.004), so the last calls of a day are refused slightly below the limit. With several containers the
+$0.004), so the last calls of a day are refused slightly below the limit. If the connection breaks or the
+time is up, the provider may have charged the call: then that amount counts as spent, for each attempt. A
+bad connection can thus use up the budget faster than the bill of the provider shows. With several containers the
 limit can be passed by what they spend within 30 seconds: 300 answers a minute are $0.17. One tenant
 can use up the budget of all: set `RAGFORGE_TENANT_LLM_DAILY_BUDGET_USD` as well. Commands of the
 operator (`ragforge evaluate`, `ops llm`) have a limit of their own and are not counted.

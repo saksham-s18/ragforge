@@ -10,7 +10,11 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from ragforge.api.app import create_app
-from ragforge.api.dependencies import get_fallback_llm_provider, get_primary_llm_provider
+from ragforge.api.dependencies import (
+    get_fallback_llm_provider,
+    get_primary_llm_provider,
+    get_rag_service,
+)
 from ragforge.api.limits import RequestLimiter, per_process
 from ragforge.api.observability import render_prometheus
 from ragforge.core.config import Settings
@@ -153,7 +157,9 @@ def test_a_hanging_primary_leaves_time_for_the_fallback(
         llm_fallback_provider="openai",
     )
     primary = get_primary_llm_provider(settings)
-    assert primary._client.max_retries == retries  # type: ignore[attr-defined]
+    # The router repeats: the provider's client would hide a second call from the budget.
+    assert primary._client.max_retries == 0  # type: ignore[attr-defined]
+    assert get_rag_service(settings)._llm_router._retries == retries
     longest = settings.llm_timeout * (1 + retries)
     if fallback_key:
         assert longest < settings.query_timeout_seconds

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import random
 import time
 
 from ragforge.core.context import current_context
@@ -10,6 +11,7 @@ from ragforge.domain.exceptions import (
     LLMAuthenticationError,
     LLMBudgetExceededError,
     LLMConfigurationError,
+    LLMConnectionError,
     LLMError,
     LLMRateLimitError,
     LLMTimeoutError,
@@ -29,6 +31,9 @@ _REFUSED_PAUSE_SECONDS = 900.0
 # tries it again while the others stay with the fallback.
 _FAILURES_BEFORE_PAUSE = 3
 _PRIMARY_PAUSE_SECONDS = 30.0
+_LONGEST_RETRY_AFTER = 60.0
+# Errors of the HTTP client before it has sent anything.
+_NEVER_SENT = {"ConnectError", "ConnectTimeout", "PoolTimeout"}
 
 
 def _failure(exc: LLMError) -> str:
@@ -41,6 +46,35 @@ def _failure(exc: LLMError) -> str:
     if isinstance(exc, LLMAuthenticationError):
         return "auth_failed"
     return "error"
+
+
+def _may_be_billed(exc: LLMError) -> bool:
+    """Whether the provider may have worked on a call that gave no answer.
+
+    Not if it refused the call, or never received it. It may have if the connection broke, the
+    time was up, or a gateway in front of it gave up waiting.
+    """
+    cause: BaseException | None = exc
+    while cause is not None:
+        if type(cause).__name__ in _NEVER_SENT:
+            return False
+        cause = cause.__cause__
+    if isinstance(exc, (LLMTimeoutError, LLMConnectionError)):
+        return True
+    status = getattr(exc.__cause__, "status_code", None)
+    if isinstance(status, int):
+        return status < 400 or status in (408, 502, 504)
+    return type(exc) is LLMError  # nobody knows what happened
+
+
+def _retry_delay(exc: Exception) -> float:
+    """Seconds before the second attempt: what the provider asks for, or about half of one."""
+    headers = getattr(getattr(exc.__cause__, "response", None), "headers", {})
+    try:
+        wanted = float(headers.get("retry-after", 0))
+    except ValueError:  # a date
+        wanted = 0.0
+    return wanted if 0 < wanted <= _LONGEST_RETRY_AFTER else random.uniform(0.375, 0.5)
 
 
 class LLMRouter:
@@ -59,6 +93,7 @@ class LLMRouter:
         metrics: PipelineMetrics | None = None,
         prices: LLMPrices | None = None,
         budget: LLMBudget | None = None,
+        retries: int = 0,
     ) -> None:
         """Initialize the router with primary and optional fallback providers.
 
@@ -68,9 +103,13 @@ class LLMRouter:
             metrics: Recorder of latency, tokens and estimated cost of every model call.
             prices: Prices of the models; calls to others count as "without price".
             budget: Daily spending limits; a call that could pass one is not made.
+            retries: Repetitions of a call that failed for a passing reason, if there is no
+                fallback. Here and not in the provider's client, which would hide from budget
+                and statistics that a call was made, and perhaps billed, twice.
         """
         self._metrics = metrics
         self._budget = budget
+        self._retries = retries if fallback_provider is None else 0
         self._prices = prices or LLMPrices()
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
@@ -173,8 +212,7 @@ class LLMRouter:
                 f"The model '{model}' has no price, which a daily LLM budget needs.",
                 provider=provider.provider_name,
             )
-        # Without a fallback the client library repeats a call once.
-        return cost if self.fallback_provider is not None else 2 * cost
+        return cost
 
     async def _call(
         self, provider: BaseLLMProvider, request: GenerationRequest
@@ -214,9 +252,9 @@ class LLMRouter:
                 cost = self._prices.cost_nano_usd(name, model, *tokens)
             return response
         except LLMError as exc:
-            # Refused calls are not billed; a timeout may have been. An empty answer is.
+            # An answer without text is billed, and says for how many tokens.
             outcome, cost = _failure(exc), 0
-            if spent is not None and isinstance(exc, LLMTimeoutError):
+            if spent is not None and _may_be_billed(exc):
                 cost = spent[0]
             if exc.usage is not None:
                 tokens = (exc.usage.prompt_tokens, exc.usage.completion_tokens)
@@ -264,7 +302,7 @@ class LLMRouter:
                 fallback_exc = exc  # the paused provider is better than no answer
 
         try:
-            response = await self._call(self.primary_provider, request)
+            response = await self._ask_primary(request)
             self._primary_answered()
             return response
         except LLMBudgetExceededError:
@@ -298,6 +336,18 @@ class LLMRouter:
                 primary_error=primary_exc,
                 fallback_error=fallback_exc,
             ) from fallback_exc
+
+    async def _ask_primary(self, request: GenerationRequest) -> GenerationResponse:
+        for _ in range(self._retries):
+            try:
+                return await self._call(self.primary_provider, request)
+            except LLMError as exc:
+                if not self.is_fallback_eligible(exc):
+                    raise
+                delay = _retry_delay(exc)
+                logger.warning("LLM call failed (%s); repeated in %.1f s", _failure(exc), delay)
+            await asyncio.sleep(delay)
+        return await self._call(self.primary_provider, request)
 
     async def _ask_fallback(
         self, fallback: BaseLLMProvider, request: GenerationRequest
